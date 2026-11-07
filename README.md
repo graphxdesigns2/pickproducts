@@ -34,7 +34,15 @@ that outlives the function timeout continues on the next run.
 Admins can also trigger a sync by hand:
 
 - `GET /api/cj/sync?all=1` — full catalogue pass
+- `GET /api/cj/sync?all=1&reset=1` — start a fresh pass from page 1
 - `GET /api/cj/sync?page=2` — a single page (100 products)
+
+Each sync also sets each product's category. CJ's category levels are folded
+into the storefront categories in `lib/cjCategories.ts`; missing categories are
+created automatically and every product's CJ category path is stored in
+`cjCategory`. The response lists how many products landed in each category.
+Because the category is written on every sync, a manual category change in the
+admin is overwritten by the next sync for CJ products.
 
 New products are imported with `trending`/`carousel` off, so tick those in the
 admin if they should appear on the homepage.

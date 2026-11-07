@@ -1,4 +1,11 @@
 import type { Payload } from "payload";
+import {
+  cjCategoryPath,
+  ensureCategoryCache,
+  resolveCategoryName,
+  type CategoryCache,
+  type StorefrontCategory,
+} from "./cjCategories";
 
 const CJ_BASE = "https://developers.cjdropshipping.com/api2.0/v1";
 
@@ -18,6 +25,7 @@ export type SyncPageResult = {
   updated: number;
   failed: number;
   hasMore: boolean;
+  categories: Partial<Record<StorefrontCategory, number>>;
   errors: SyncError[];
 };
 
@@ -30,6 +38,7 @@ export type SyncAllResult = {
   created: number;
   updated: number;
   failed: number;
+  categories: Partial<Record<StorefrontCategory, number>>;
   errors: SyncError[];
   elapsedMs: number;
 };
@@ -65,21 +74,31 @@ export async function syncCjPage(
   payload: Payload,
   accessToken: string,
   page: number,
-  size: number
+  size: number,
+  categories?: CategoryCache
 ): Promise<SyncPageResult> {
-  const response = await fetch(
-    `${CJ_BASE}/product/listV2?page=${page}&size=${size}`,
-    {
-      method: "GET",
-      headers: {
-        "CJ-Access-Token": accessToken,
-        "access-token": accessToken,
-        "Content-Type": "application/json",
-      },
-    }
-  );
+  const headers = {
+    "CJ-Access-Token": accessToken,
+    "access-token": accessToken,
+    "Content-Type": "application/json",
+  };
 
-  const data = await response.json();
+  const fetchPage = async (withCategories: boolean) => {
+    // `features=enable_category` makes CJ include its category names. If the
+    // endpoint rejects the parameter, the caller retries without it and the
+    // title keywords are used instead.
+    const url = `${CJ_BASE}/product/listV2?page=${page}&size=${size}${
+      withCategories ? "&features=enable_category" : ""
+    }`;
+    const response = await fetch(url, { method: "GET", headers });
+    return { response, data: await response.json() };
+  };
+
+  let { response, data } = await fetchPage(true);
+
+  if (!response.ok || data.code !== 200) {
+    ({ response, data } = await fetchPage(false));
+  }
 
   if (!response.ok || data.code !== 200) {
     throw new Error(data.message || "Failed to fetch products from CJ");
@@ -87,7 +106,12 @@ export async function syncCjPage(
 
   const products: any[] =
     data.data?.content?.[0]?.productList || data.data?.list || [];
-  const total = typeof data.data?.total === "number" ? data.data.total : null;
+  const total =
+    typeof data.data?.totalRecords === "number"
+      ? data.data.totalRecords
+      : typeof data.data?.total === "number"
+        ? data.data.total
+        : null;
 
   const result: SyncPageResult = {
     page,
@@ -96,8 +120,13 @@ export async function syncCjPage(
     updated: 0,
     failed: 0,
     hasMore: total !== null ? page * size < total : products.length >= size,
+    categories: {},
     errors: [],
   };
+
+  // The category lookup is shared by every page in a pass; a single-page sync
+  // builds its own.
+  const categoryCache = categories ?? (await ensureCategoryCache(payload));
 
   // Look up all existing products for this page in one query instead of one
   // query per product.
@@ -136,6 +165,9 @@ export async function syncCjPage(
       const retailPrice = Number((wholesaleCost * 1.4).toFixed(2));
       const finalPrice = retailPrice > 0 ? retailPrice : 19.99;
 
+      const categoryName = resolveCategoryName(item);
+      const categoryId = categoryCache.get(categoryName.toLowerCase());
+
       const productData = {
         name: title,
         price: finalPrice,
@@ -145,7 +177,12 @@ export async function syncCjPage(
         cjSku: item.sku || item.productSku || "",
         cjCostPrice: wholesaleCost,
         cjImage: item.bigImage || item.productImage || "",
+        cjCategory: cjCategoryPath(item),
+        ...(categoryId !== undefined ? { cat: categoryId } : {}),
       };
+
+      result.categories[categoryName] =
+        (result.categories[categoryName] || 0) + 1;
 
       const existingId = existingByPid.get(cjPid);
 
@@ -235,6 +272,8 @@ export async function syncCjAllPages(
   const started = Date.now();
   const resumePage = startPage ?? (await readCursor(payload));
   const accessToken = await getCjAccessToken(apiKey);
+  // Read/create the storefront categories once per pass.
+  const categoryCache = await ensureCategoryCache(payload);
 
   const summary: SyncAllResult = {
     startPage: resumePage,
@@ -245,6 +284,7 @@ export async function syncCjAllPages(
     created: 0,
     updated: 0,
     failed: 0,
+    categories: {},
     errors: [],
     elapsedMs: 0,
   };
@@ -255,13 +295,23 @@ export async function syncCjAllPages(
     Date.now() - started < budgetMs &&
     summary.pagesProcessed < maxPages
   ) {
-    const result = await syncCjPage(payload, accessToken, page, size);
+    const result = await syncCjPage(
+      payload,
+      accessToken,
+      page,
+      size,
+      categoryCache
+    );
 
     summary.pagesProcessed++;
     summary.fetched += result.fetched;
     summary.created += result.created;
     summary.updated += result.updated;
     summary.failed += result.failed;
+    for (const [name, count] of Object.entries(result.categories)) {
+      const key = name as StorefrontCategory;
+      summary.categories[key] = (summary.categories[key] || 0) + count;
+    }
     // Keep the response small: only the first few errors are useful in a log.
     if (summary.errors.length < 50) {
       summary.errors.push(...result.errors.slice(0, 50 - summary.errors.length));
@@ -285,6 +335,7 @@ export async function syncCjAllPages(
     created: summary.created,
     updated: summary.updated,
     failed: summary.failed,
+    categories: summary.categories,
   });
 
   return summary;

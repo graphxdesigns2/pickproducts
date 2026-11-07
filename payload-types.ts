@@ -223,6 +223,10 @@ export interface Product {
    * Direct image CDN URL from CJ Dropshipping
    */
   cjImage?: string | null;
+  /**
+   * Category path reported by CJ, e.g. "Women's Clothing > Tops > Hoodies".
+   */
+  cjCategory?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -441,6 +445,7 @@ export interface ProductsSelect<T extends boolean = true> {
   cjSku?: T;
   cjCostPrice?: T;
   cjImage?: T;
+  cjCategory?: T;
   updatedAt?: T;
   createdAt?: T;
 }

@@ -34,6 +34,12 @@ function requestedSize(request: Request): number {
   return parseSize(searchParams.get("size"));
 }
 
+function requestedReset(request: Request): boolean {
+  const { searchParams } = new URL(request.url);
+  const flag = searchParams.get("reset");
+  return flag === "1" || flag === "true";
+}
+
 async function runSync(request: Request, { allByDefault = false } = {}) {
   const apiKey = process.env.CJ_API_KEY;
 
@@ -53,6 +59,8 @@ async function runSync(request: Request, { allByDefault = false } = {}) {
       const summary = await syncCjAllPages(payload, apiKey, {
         size,
         budgetMs: TIME_BUDGET_MS,
+        // `?reset=1` forces a pass from page 1 instead of the stored cursor.
+        startPage: requestedReset(request) ? 1 : undefined,
       });
 
       return NextResponse.json({
