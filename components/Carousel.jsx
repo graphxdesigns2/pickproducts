@@ -1,14 +1,40 @@
 "use client";
 import { useEffect, useState } from "react";
+import { useCurrency } from "@/context/CurrencyContext";
 
 export default function Carousel({ onOpen }) {
   const [products, setProducts] = useState([]);
+  const { formatDisplayPrice } = useCurrency();
 
   useEffect(() => {
-    fetch("/api/products?limit=50&depth=1&where[carousel][equals]=true")
-      .then((res) => res.json())
-      .then((data) => setProducts(data.docs || []))
-      .catch((err) => console.error("Failed to load carousel products:", err));
+    let cancelled = false;
+
+    async function load() {
+      try {
+        // Use the products picked for the wheel; before any are picked, show
+        // the newest arrivals so the marquee still looks alive.
+        let res = await fetch(
+          "/api/products?limit=50&depth=1&where[carousel][equals]=true"
+        );
+        let data = await res.json();
+        let items = data.docs || [];
+
+        if (items.length === 0) {
+          res = await fetch("/api/products?limit=20&depth=1");
+          data = await res.json();
+          items = data.docs || [];
+        }
+
+        if (!cancelled) setProducts(items);
+      } catch (err) {
+        console.error("Failed to load carousel products:", err);
+      }
+    }
+
+    load();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   if (products.length === 0) return null;
@@ -37,6 +63,8 @@ export default function Carousel({ onOpen }) {
                       <img
                         src={imageUrl}
                         alt={p.name}
+                        loading="lazy"
+                        decoding="async"
                         style={{ width: "100%", height: "100%", objectFit: "cover" }}
                       />
                     ) : (
@@ -44,9 +72,7 @@ export default function Carousel({ onOpen }) {
                     )}
                   </div>
                   <div className="cn">{p.name}</div>
-                  <div className="cp">
-                    ${typeof p.price === "number" ? p.price.toFixed(2) : "0.00"}
-                  </div>
+                  <div className="cp">{formatDisplayPrice(p.price)}</div>
                 </div>
               );
             })}

@@ -5,7 +5,7 @@ export default function ProductGrid({ products, search, onOpen, onQuickAdd }) {
     return (
       <div className="grid" id="productGrid">
         <div style={{ gridColumn: "1/-1", textAlign: "center", padding: "50px", color: "var(--text-soft)" }}>
-          No products match "{search}". Try a different search.
+          No products match &quot;{search}&quot;. Try a different search.
         </div>
       </div>
     );

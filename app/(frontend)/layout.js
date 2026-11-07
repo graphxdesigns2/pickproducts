@@ -7,6 +7,9 @@ import { CurrencyProvider } from "@/context/CurrencyContext";
 import PayPalProvider from "@/components/PayPalProvider";
 
 export const metadata = {
+  metadataBase: new URL(
+    process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.store"
+  ),
   title: "PickMyProducts",
   description: "A curated dropshipping storefront connecting you to trending products from trusted suppliers worldwide.",
 };

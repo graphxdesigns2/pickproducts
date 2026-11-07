@@ -1,9 +1,11 @@
 "use client";
 import { useCart } from "@/context/CartContext";
+import { useCurrency } from "@/context/CurrencyContext";
 import { getCartTotals } from "@/lib/pricing";
 
 export default function CartDrawer({ isOpen, onClose, onCheckout }) {
   const { cart, changeQty, removeItem } = useCart();
+  const { currency, formatDisplayPrice } = useCurrency();
   const { subtotal, shipping, tax, total } = getCartTotals(cart);
 
   return (
@@ -16,7 +18,7 @@ export default function CartDrawer({ isOpen, onClose, onCheckout }) {
         </div>
         <div className="drawer-body">
           {cart.length === 0 ? (
-            <div className="cart-empty">Your cart is empty.<br />Browse the catalog to find something you'll love.</div>
+            <div className="cart-empty">Your cart is empty.<br />Browse the catalog to find something you&apos;ll love.</div>
           ) : (
             cart.map((c, idx) => {
               // Extract size label safely whether c.size is an object ({ id, size }) or a string
@@ -67,7 +69,7 @@ export default function CartDrawer({ isOpen, onClose, onCheckout }) {
                     </div>
                   </div>
                   <div className="price-col">
-                    <div className="line-price">${(c.price * c.qty).toFixed(2)}</div>
+                    <div className="line-price">{formatDisplayPrice(c.price * c.qty)}</div>
                     <div className="remove-link" style={{ cursor: "pointer" }} onClick={() => removeItem(idx)}>Remove</div>
                   </div>
                 </div>
@@ -77,10 +79,15 @@ export default function CartDrawer({ isOpen, onClose, onCheckout }) {
         </div>
         {cart.length > 0 && (
           <div className="drawer-foot">
-            <div className="sum-row"><span>Subtotal</span><span className="mono">${subtotal.toFixed(2)}</span></div>
-            <div className="sum-row"><span>Shipping</span><span className="mono">{shipping === 0 ? "FREE" : "$" + shipping.toFixed(2)}</span></div>
-            <div className="sum-row"><span>Estimated tax</span><span className="mono">${tax.toFixed(2)}</span></div>
-            <div className="sum-row total"><span>Total</span><span className="mono">${total.toFixed(2)}</span></div>
+            <div className="sum-row"><span>Subtotal</span><span className="mono">{formatDisplayPrice(subtotal)}</span></div>
+            <div className="sum-row"><span>Shipping</span><span className="mono">{shipping === 0 ? "FREE" : formatDisplayPrice(shipping)}</span></div>
+            <div className="sum-row"><span>Estimated tax</span><span className="mono">{formatDisplayPrice(tax)}</span></div>
+            <div className="sum-row total"><span>Total</span><span className="mono">{formatDisplayPrice(total)}</span></div>
+            {currency !== "USD" && (
+              <p style={{ fontSize: "11px", color: "var(--pp-muted)", margin: "6px 0 0" }}>
+                Estimated in {currency}. Checkout is charged in USD.
+              </p>
+            )}
             <button className="btn btn-gold" style={{ width: "100%", marginTop: "12px" }} onClick={onCheckout}>
               Proceed to Checkout
             </button>

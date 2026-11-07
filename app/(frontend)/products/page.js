@@ -1,7 +1,8 @@
 "use client";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useCart } from "@/context/CartContext";
 import { useToast } from "@/context/ToastContext";
+import { useCurrency } from "@/context/CurrencyContext";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import ProductGrid from "@/components/ProductGrid";
@@ -9,9 +10,15 @@ import ProductModal from "@/components/ProductModal";
 import CartDrawer from "@/components/CartDrawer";
 import CheckoutModal from "@/components/CheckoutModal";
 import { useSearchParams } from "next/navigation";
+import { fetchAllProducts } from "@/lib/fetchProducts";
 
 // Local fixed categories (add hardcoded categories here if needed, or leave empty)
 const FIXED_CATEGORIES = [];
+
+// How many products are rendered at a time. More load automatically as the
+// visitor scrolls, so the whole catalogue stays browsable without a huge
+// initial page.
+const PAGE_SIZE = 60;
 
 export default function ProductsPage() {
   return (
@@ -24,8 +31,13 @@ export default function ProductsPage() {
 function ProductsPageContent() {
   const { addToCart } = useCart();
   const { showToast } = useToast();
+  const { currency, rates } = useCurrency();
+  const exchangeRate = rates?.[currency] || 1;
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadProgress, setLoadProgress] = useState("");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const loadMoreRef = useRef(null);
   const searchParams = useSearchParams();
   const [search, setSearch] = useState(searchParams.get("search") || "");
   const [activeCategories, setActiveCategories] = useState([]);
@@ -38,11 +50,27 @@ function ProductsPageContent() {
   // ... rest of your existing code continues unchanged here ...
 
   useEffect(() => {
-    fetch("/api/products?limit=100&depth=1")
-      .then((res) => res.json())
-      .then((data) => setProducts(data.docs || []))
+    let cancelled = false;
+
+    fetchAllProducts({
+      onProgress: (loaded, total) => {
+        if (!cancelled) setLoadProgress(`${loaded} of ${total}`);
+      },
+    })
+      .then((items) => {
+        if (!cancelled) setProducts(items);
+      })
       .catch((err) => console.error("Failed to load products:", err))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+          setLoadProgress("");
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const categories = useMemo(() => {
@@ -54,10 +82,33 @@ function ProductsPageContent() {
     return products.find((p) => p.id === id);
   }
 
+  // Every filter change starts the list over at the first batch, so a filter
+  // that only matches later products is not hidden behind "Load more".
+  function updateSearch(value) {
+    setSearch(value);
+    setVisibleCount(PAGE_SIZE);
+  }
+
   function toggleCategory(cat) {
     setActiveCategories((prev) =>
       prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
     );
+    setVisibleCount(PAGE_SIZE);
+  }
+
+  function updateMinPrice(value) {
+    setMinPrice(value);
+    setVisibleCount(PAGE_SIZE);
+  }
+
+  function updateMaxPrice(value) {
+    setMaxPrice(value);
+    setVisibleCount(PAGE_SIZE);
+  }
+
+  function updateSort(value) {
+    setSortBy(value);
+    setVisibleCount(PAGE_SIZE);
   }
 
   function clearFilters() {
@@ -66,6 +117,7 @@ function ProductsPageContent() {
     setMaxPrice("");
     setSortBy("featured");
     setSearch("");
+    setVisibleCount(PAGE_SIZE);
   }
 
   const filteredProducts = useMemo(() => {
@@ -83,10 +135,10 @@ function ProductsPageContent() {
       );
     }
     if (minPrice !== "") {
-      items = items.filter((p) => p.price >= parseFloat(minPrice));
+      items = items.filter((p) => p.price * exchangeRate >= parseFloat(minPrice));
     }
     if (maxPrice !== "") {
-      items = items.filter((p) => p.price <= parseFloat(maxPrice));
+      items = items.filter((p) => p.price * exchangeRate <= parseFloat(maxPrice));
     }
 
     switch (sortBy) {
@@ -104,12 +156,43 @@ function ProductsPageContent() {
     }
 
     return items;
-  }, [products, activeCategories, search, minPrice, maxPrice, sortBy]);
+  }, [products, activeCategories, search, minPrice, maxPrice, sortBy, exchangeRate]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
+  );
+
+  // Load the next batch automatically as the visitor scrolls near the bottom.
+  useEffect(() => {
+    const node = loadMoreRef.current;
+    if (!node || loading || visibleCount >= filteredProducts.length) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((count) =>
+            Math.min(count + PAGE_SIZE, filteredProducts.length)
+          );
+        }
+      },
+      { rootMargin: "400px 0px" }
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loading, visibleCount, filteredProducts.length]);
+
+  function loadMore() {
+    setVisibleCount((count) =>
+      Math.min(count + PAGE_SIZE, filteredProducts.length)
+    );
+  }
 
   function quickAdd(id) {
     const p = getProductById(id);
     if (!p) return;
-    addToCart(p, p.sizes ? p.sizes[0] : null, 1);
+    addToCart(p, p.sizes?.[0]?.size ?? null, 1);
     showToast(`Added ${p.name} to cart`);
   }
 
@@ -132,7 +215,7 @@ function ProductsPageContent() {
     <>
       <Header
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={updateSearch}
         onOpenCart={openCart}
         onScrollToId={() => {}}
       />
@@ -172,14 +255,14 @@ function ProductsPageContent() {
                   type="number"
                   placeholder="Min"
                   value={minPrice}
-                  onChange={(e) => setMinPrice(e.target.value)}
+                  onChange={(e) => updateMinPrice(e.target.value)}
                 />
                 <span>—</span>
                 <input
                   type="number"
                   placeholder="Max"
                   value={maxPrice}
-                  onChange={(e) => setMaxPrice(e.target.value)}
+                  onChange={(e) => updateMaxPrice(e.target.value)}
                 />
               </div>
             </div>
@@ -191,7 +274,7 @@ function ProductsPageContent() {
 
           <div className="products-main">
             <div className="products-toolbar">
-              <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+              <select value={sortBy} onChange={(e) => updateSort(e.target.value)}>
                 <option value="featured">Featured</option>
                 <option value="price-low">Price: Low to High</option>
                 <option value="price-high">Price: High to Low</option>
@@ -200,7 +283,9 @@ function ProductsPageContent() {
             </div>
 
             {loading ? (
-              <div className="products-loading">Loading products...</div>
+              <div className="products-loading">
+                Loading products{loadProgress ? ` (${loadProgress})` : "..."}
+              </div>
             ) : filteredProducts.length === 0 ? (
               <div className="products-empty">
                 No products match your filters.
@@ -209,12 +294,31 @@ function ProductsPageContent() {
                 </button>
               </div>
             ) : (
-              <ProductGrid
-                products={filteredProducts}
-                search={search}
-                onOpen={setProductModalId}
-                onQuickAdd={quickAdd}
-              />
+              <>
+                <ProductGrid
+                  products={visibleProducts}
+                  search={search}
+                  onOpen={setProductModalId}
+                  onQuickAdd={quickAdd}
+                />
+                {visibleProducts.length < filteredProducts.length ? (
+                  <div className="products-loadmore" ref={loadMoreRef}>
+                    <button className="filter-clear" onClick={loadMore}>
+                      Load more products
+                    </button>
+                    <span className="products-loadmore-count">
+                      Showing {visibleProducts.length} of {filteredProducts.length}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="products-loadmore">
+                    <span className="products-loadmore-count">
+                      Showing all {filteredProducts.length} product
+                      {filteredProducts.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -223,7 +327,12 @@ function ProductsPageContent() {
       <Footer />
 
       <CartDrawer isOpen={cartOpen} onClose={() => setCartOpen(false)} onCheckout={openCheckout} />
-      <ProductModal product={activeProduct} isOpen={!!activeProduct} onClose={closeAll} />
+      <ProductModal
+        key={activeProduct?.id ?? "none"}
+        product={activeProduct}
+        isOpen={!!activeProduct}
+        onClose={closeAll}
+      />
       <CheckoutModal isOpen={checkoutOpen} onClose={closeAll} />
     </>
   );

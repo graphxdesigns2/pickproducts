@@ -7,16 +7,26 @@ const CartContext = createContext(null);
 export function CartProvider({ children }) {
   const [cart, setCart] = useState([]);
 
-  // Load cart from localStorage on mount
+  // Load cart from localStorage after hydration. Deferring the update keeps
+  // the server-rendered empty cart and the first client render identical.
   useEffect(() => {
+    let cancelled = false;
+
     try {
       const savedCart = localStorage.getItem('pickmyproducts_cart');
       if (savedCart) {
-        setCart(JSON.parse(savedCart));
+        const parsed = JSON.parse(savedCart);
+        queueMicrotask(() => {
+          if (!cancelled) setCart(parsed);
+        });
       }
     } catch (err) {
       console.error('Failed to load cart from localStorage:', err);
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Save cart to localStorage on changes
@@ -40,6 +50,8 @@ export function CartProvider({ children }) {
       product.featuredImage ||
       product.images?.[0]?.image ||
       product.images?.[0] ||
+      product.cjImage ||
+      product.imageUrl ||
       product.icon;
 
     if (!img) return null;

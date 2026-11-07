@@ -77,11 +77,19 @@ export const Products: CollectionConfig = {
       admin: {
         description: 'Unique product ID from CJ Dropshipping',
       },
+      // Supplier identifiers stay in the admin; the public storefront API
+      // must not expose them.
+      access: {
+        read: ({ req }) => Boolean(req.user),
+      },
     },
     {
       name: 'cjSku',
       type: 'text',
       label: 'CJ SKU',
+      access: {
+        read: ({ req }) => Boolean(req.user),
+      },
     },
     {
       name: 'cjCostPrice',
@@ -89,6 +97,10 @@ export const Products: CollectionConfig = {
       label: 'CJ Wholesale Cost',
       admin: {
         description: 'Original supplier price from CJ Dropshipping',
+      },
+      // Never reveal what the store pays for a product.
+      access: {
+        read: ({ req }) => Boolean(req.user),
       },
     },
     {

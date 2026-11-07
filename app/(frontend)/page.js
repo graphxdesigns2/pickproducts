@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useCart } from "@/context/CartContext";
 import { useToast } from "@/context/ToastContext";
 
@@ -45,6 +46,7 @@ export default function Home() {
   const { showToast } = useToast();
 
   const [products, setProducts] = useState([]);
+  const [productSource, setProductSource] = useState("trending");
   const [search, setSearch] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
 
@@ -55,19 +57,58 @@ export default function Home() {
   const cartCount = cart ? cart.reduce((sum, item) => sum + (item.qty || 1), 0) : 0;
 
   useEffect(() => {
-    fetch("/api/products?limit=100&depth=1")
-      .then((res) => res.json())
-      .then((data) => setProducts(data.docs || []))
-      .catch((err) => console.error("Failed to load products:", err));
+    let cancelled = false;
+
+    async function loadProducts() {
+      try {
+        // Prefer the products flagged as trending in the admin. Until any are
+        // flagged, show the newest products so the shop section is never empty.
+        const trendingRes = await fetch(
+          "/api/products?where[trending][equals]=true&limit=100&depth=1"
+        );
+        const trendingData = await trendingRes.json();
+        let items = trendingData.docs || [];
+        let source = "trending";
+
+        if (items.length === 0) {
+          const latestRes = await fetch("/api/products?limit=100&depth=1");
+          const latestData = await latestRes.json();
+          items = latestData.docs || [];
+          source = "latest";
+        }
+
+        if (!cancelled) {
+          setProducts(items);
+          setProductSource(source);
+        }
+      } catch (err) {
+        console.error("Failed to load products:", err);
+      }
+    }
+
+    loadProducts();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   function getProductById(id) {
     return products.find((p) => p.id === id);
   }
 
+  const categories = useMemo(() => {
+    const names = products.map((p) => p.cat?.name).filter(Boolean);
+    return ["All", ...new Set(names)].sort((a, b) =>
+      a === "All" ? -1 : b === "All" ? 1 : a.localeCompare(b)
+    );
+  }, [products]);
+
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let items = products.filter((p) => p.trending);
+    let items =
+      productSource === "trending"
+        ? products.filter((p) => p.trending)
+        : [...products];
     items = items.filter(
       (p) => activeCategory === "All" || p.cat?.name === activeCategory
     );
@@ -78,7 +119,7 @@ export default function Home() {
           p.cat?.name?.toLowerCase().includes(q)
       );
     return items;
-  }, [search, activeCategory, products]);
+  }, [search, activeCategory, products, productSource]);
 
   function quickAdd(id) {
     const p = getProductById(id);
@@ -97,7 +138,7 @@ export default function Home() {
       image: imageUrl,
     };
 
-    addToCart(productToCart, p.sizes ? p.sizes[0] : null, 1);
+    addToCart(productToCart, p.sizes?.[0]?.size ?? null, 1);
     showToast(`Added ${p.name || p.title} to cart`);
   }
 
@@ -142,6 +183,7 @@ export default function Home() {
       <Hero onSmoothScrollTo={smoothScrollTo} />
       <Carousel onOpen={setProductModalId} />
       <CategoryRail
+        categories={categories}
         activeCategory={activeCategory}
         onSelect={setActiveCategory}
       />
@@ -149,8 +191,12 @@ export default function Home() {
       <main className="section" id="shop">
         <div className="section-head">
           <div>
-            <h2>Trending right now</h2>
-            <p>Handpicked from our top-performing suppliers this week.</p>
+            <h2>{productSource === "trending" ? "Trending right now" : "New this week"}</h2>
+            <p>
+              {productSource === "trending"
+                ? "Handpicked from our top-performing suppliers this week."
+                : "The latest arrivals from our supplier catalogue."}
+            </p>
           </div>
         </div>
         <ProductGrid
@@ -159,6 +205,11 @@ export default function Home() {
           onOpen={setProductModalId}
           onQuickAdd={quickAdd}
         />
+        <div style={{ textAlign: "center", marginTop: "28px" }}>
+          <Link href="/products" className="btn btn-ghost">
+            Browse all products
+          </Link>
+        </div>
       </main>
 
       <FeatureStrip />
@@ -172,6 +223,7 @@ export default function Home() {
       />
 
       <ProductModal
+        key={activeProduct?.id ?? "none"}
         product={activeProduct}
         isOpen={!!activeProduct}
         onClose={closeAll}

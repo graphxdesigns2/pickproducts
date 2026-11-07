@@ -5,6 +5,7 @@ import {
   type CategoryCache,
   type StorefrontCategory,
 } from "./cjCategories";
+import { cleanCjDescription } from "./cjDetails";
 
 const CJ_BASE = "https://developers.cjdropshipping.com/api2.0/v1";
 
@@ -82,21 +83,34 @@ export async function syncCjPage(
     "Content-Type": "application/json",
   };
 
-  const fetchPage = async (withCategories: boolean) => {
-    // `features=enable_category` makes CJ include its category names. If the
-    // endpoint rejects the parameter, the caller retries without it and the
-    // title keywords are used instead.
+  const fetchPage = async (features: string) => {
+    // `features` makes CJ include its category names and product descriptions.
+    // If the endpoint rejects the combined value, the caller retries with fewer
+    // features and finally without any, so a sync never fails because of it.
     const url = `${CJ_BASE}/product/listV2?page=${page}&size=${size}${
-      withCategories ? "&features=enable_category" : ""
+      features ? `&features=${features}` : ""
     }`;
     const response = await fetch(url, { method: "GET", headers });
-    return { response, data: await response.json() };
+
+    // A rejected feature combination can return a non-JSON error page. Treat
+    // that as a failed attempt so the caller can retry with fewer features.
+    try {
+      return { response, data: await response.json() };
+    } catch {
+      return { response, data: { code: response.status } as any };
+    }
   };
 
-  let { response, data } = await fetchPage(true);
+  let { response, data } = await fetchPage(
+    "enable_category,enable_description"
+  );
 
   if (!response.ok || data.code !== 200) {
-    ({ response, data } = await fetchPage(false));
+    ({ response, data } = await fetchPage("enable_category"));
+  }
+
+  if (!response.ok || data.code !== 200) {
+    ({ response, data } = await fetchPage(""));
   }
 
   if (!response.ok || data.code !== 200) {
@@ -133,7 +147,13 @@ export async function syncCjPage(
     .map((item) => String(item.id || item.pid || ""))
     .filter(Boolean);
 
-  const existingByPid = new Map<string, string | number>();
+  type ExistingProduct = {
+    id: string | number;
+    price: number | null;
+    was: number | null;
+  };
+
+  const existingByPid = new Map<string, ExistingProduct>();
   if (pids.length > 0) {
     const existing = await payload.find({
       collection: "products",
@@ -145,7 +165,14 @@ export async function syncCjPage(
 
     for (const doc of existing.docs) {
       const pid = String((doc as any).cjPid || "");
-      if (pid) existingByPid.set(pid, doc.id);
+      if (pid) {
+        existingByPid.set(pid, {
+          id: doc.id,
+          price:
+            typeof (doc as any).price === "number" ? (doc as any).price : null,
+          was: typeof (doc as any).was === "number" ? (doc as any).was : null,
+        });
+      }
     }
   }
 
@@ -166,37 +193,52 @@ export async function syncCjPage(
 
       const categoryName = resolveCategoryName(item);
       const categoryId = categoryCache.get(categoryName.toLowerCase());
+      const description = cleanCjDescription(item.description);
 
-      const productData = {
+      const productData: Record<string, unknown> = {
         name: title,
         price: finalPrice,
-        was: Number((finalPrice * 1.25).toFixed(2)),
-        desc: item.description || title,
         cjPid,
         cjSku: item.sku || item.productSku || "",
         cjCostPrice: wholesaleCost,
         cjImage: item.bigImage || item.productImage || "",
+        ...(description ? { desc: description } : {}),
         ...(categoryId !== undefined ? { cat: categoryId } : {}),
       };
 
       result.categories[categoryName] =
         (result.categories[categoryName] || 0) + 1;
 
-      const existingId = existingByPid.get(cjPid);
+      const existing = existingByPid.get(cjPid);
 
-      if (existingId !== undefined) {
+      if (existing !== undefined) {
+        // The old sync wrote a fake "was" price (price × 1.25) on every
+        // product. Clear only that fabricated value; a real sale price set in
+        // the admin is left alone.
+        if (
+          existing.was !== null &&
+          existing.price !== null &&
+          Math.abs(existing.was - existing.price * 1.25) <= 0.02
+        ) {
+          productData.was = null;
+        }
+
         await payload.update({
           collection: "products",
-          id: existingId,
+          id: existing.id,
           data: productData,
         });
         result.updated++;
       } else {
         const created = await payload.create({
           collection: "products",
-          data: productData,
+          data: productData as any,
         });
-        existingByPid.set(cjPid, created.id);
+        existingByPid.set(cjPid, {
+          id: created.id,
+          price: finalPrice,
+          was: null,
+        });
         result.created++;
       }
     } catch (error: any) {

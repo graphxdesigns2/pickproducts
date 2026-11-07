@@ -25,7 +25,7 @@ Also used: `BLOB_PUBLIC_READ_WRITE_TOKEN`, `CJ_API_KEY`, `CRON_SECRET`,
 
 ## CJ admin routes
 
-`/api/cj/auth`, `/api/cj/import`, `/api/cj/products` and `/api/cj/sync` require an admin session. Log in at `/admin` and call them from the same browser, or send the `payload-token` cookie from a tool.
+`/api/cj/auth`, `/api/cj/products`, `/api/cj/sync`, `/api/cj/details` and `/api/cj/cleanup` require an admin session. Log in at `/admin` and call them from the same browser, or send the `payload-token` cookie from a tool.
 
 The daily Vercel cron calls `GET /api/cj/sync`, which works through CJ's whole
 catalogue and keeps a resumable cursor in Payload's key/value store, so a pass
@@ -46,6 +46,26 @@ products.
 
 New products are imported with `trending`/`carousel` off, so tick those in the
 admin if they should appear on the homepage.
+
+The sync also imports CJ's description and category data in the same request.
+Products that already existed before descriptions were imported can be filled
+in with the resumable detail backfill:
+
+- `GET /api/cj/details` — import the next 40 products' descriptions and sizes
+- `GET /api/cj/details?limit=100` — larger batch (maximum 200)
+- `GET /api/cj/details?status=1` — show the stored cursor without doing work
+- `GET /api/cj/details?restart=1` — start a fresh pass
+
+CJ's list endpoint does not include variant sizes, so the detail pass makes one
+request per product. A free CJ key allows about 1,000 requests per day; run it
+in batches over a few days if needed. The cursor is stored in Payload's
+key/value store, so each call continues where the previous one stopped.
+
+The old sync wrote a fake "was" price (`price × 1.25`) on every product. The
+sync no longer writes it and clears it when it updates a product. To clear all
+existing fabricated values in one go, call:
+
+- `GET /api/cj/cleanup`
 
 The cron must authenticate with:
 

@@ -1,20 +1,22 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import Link from "next/link";
 import { useCart } from "@/context/CartContext";
+import { useCurrency } from "@/context/CurrencyContext";
 import { useToast } from "@/context/ToastContext";
+import { hasRealDiscount } from "@/lib/pricing";
 
 export default function ProductModal({ product, isOpen, onClose }) {
   const { addToCart } = useCart();
+  const { formatDisplayPrice } = useCurrency();
   const { showToast } = useToast();
-  const [size, setSize] = useState(null);
+  // The parent gives this component a key per product, so opening another
+  // product remounts it with a fresh size/quantity instead of syncing in an
+  // effect.
+  const [size, setSize] = useState(
+    () => (product?.sizes && product.sizes.length > 0 ? product.sizes[0].size : null)
+  );
   const [qty, setQty] = useState(1);
-
-  useEffect(() => {
-    if (product) {
-      setSize(product.sizes && product.sizes.length > 0 ? product.sizes[0].size : null);
-      setQty(1);
-    }
-  }, [product]);
 
   if (!product) return null;
   const p = product;
@@ -29,7 +31,9 @@ export default function ProductModal({ product, isOpen, onClose }) {
   }
 
   const currentPrice = typeof p.price === 'number' ? p.price : 0;
-  const wasPrice = typeof p.was === 'number' ? p.was : null;
+  const wasPrice = hasRealDiscount(currentPrice, p.was)
+    ? Number(p.was)
+    : null;
 
   return (
     <div className={`modal-overlay${isOpen ? " open" : ""}`}>
@@ -50,9 +54,20 @@ export default function ProductModal({ product, isOpen, onClose }) {
           <div className="cat">{p.cat?.name}</div>
           <h2>{p.name}</h2>
           <div className="modal-price">
-            {wasPrice ? <span className="was" style={{ fontSize: "14px" }}>${wasPrice.toFixed(2)} </span> : null}${currentPrice.toFixed(2)}
+            {wasPrice ? <span className="was" style={{ fontSize: "14px" }}>{formatDisplayPrice(wasPrice)} </span> : null}{formatDisplayPrice(currentPrice)}
           </div>
-          <div className="desc">{p.desc}</div>
+          <div className="desc">
+            {p.desc && p.desc !== p.name
+              ? p.desc
+              : `Discover ${p.name} at PickMyProducts.`}
+          </div>
+          <Link
+            href={`/products/${p.id}`}
+            className="modal-details-link"
+            onClick={onClose}
+          >
+            View full details →
+          </Link>
           {p.sizes && p.sizes.length > 0 && (
             <div>
               <div className="field-label">Size</div>
@@ -81,7 +96,7 @@ export default function ProductModal({ product, isOpen, onClose }) {
             </div>
           </div>
           <button className="modal-add" onClick={handleAdd}>
-            Add {qty} to Cart — ${(currentPrice * qty).toFixed(2)}
+            Add {qty} to Cart — {formatDisplayPrice(currentPrice * qty)}
           </button>
         </div>
       </div>

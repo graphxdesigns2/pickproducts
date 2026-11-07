@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import Carousel from "@/components/Carousel";
 import Link from "next/link";
 
 export default function Hero({ onSmoothScrollTo }) {
@@ -142,7 +141,7 @@ export default function Hero({ onSmoothScrollTo }) {
       <canvas id="particle-canvas" ref={canvasRef}></canvas>
       <div className="hero-content">
         <div className="eyebrow">★ New products weekly ★</div>
-        <h1>Products you're<br />looking for, <em>in one stop.</em></h1>
+        <h1>Products you&apos;re<br />looking for, <em>in one stop.</em></h1>
         <p>We are expanding our warehouse everyday to bring new products to you.</p>
         <div className="hero-cta">
   <Link href="/products" className="btn btn-gold btn-glow">
@@ -155,9 +154,9 @@ export default function Hero({ onSmoothScrollTo }) {
     </svg>
   </Link>
 
-  <button className="btn btn-ghost" onClick={() => document.getElementById("support")?.scrollIntoView({ behavior: "smooth" })}>
+  <Link href="/products" className="btn btn-ghost">
     New items
-  </button>
+  </Link>
 </div>
        
         <div className="scroll-down-wrap" onClick={() => onSmoothScrollTo("marqueeTrack", 900)}>

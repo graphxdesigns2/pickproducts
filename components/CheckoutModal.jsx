@@ -95,7 +95,7 @@ export default function CheckoutModal({ isOpen, onClose }) {
           </button>
           <h2>Express Checkout</h2>
           <div className="sub">
-            {itemCount} item(s) · Total due <strong className="mono">${total.toFixed(2)}</strong>
+            {itemCount} item(s) · Total due <strong className="mono">${total.toFixed(2)} USD</strong>
           </div>
 
           <div className="field-label" style={{ marginTop: "16px" }}>

@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function Footer() {
   return (
     <footer>
@@ -13,15 +15,27 @@ export default function Footer() {
         </div>
         <div>
           <h4>Shop</h4>
-          <ul><li><a href="#shop">All Products</a></li><li><a href="#shop">New Arrivals</a></li><li><a href="#shop">Best Sellers</a></li></ul>
+          <ul>
+            <li><Link href="/products">All Products</Link></li>
+            <li><Link href="/products">New Arrivals</Link></li>
+            <li><Link href="/products">Best Sellers</Link></li>
+          </ul>
         </div>
         <div>
           <h4>Support</h4>
-          <ul><li><a href="#support">Shipping Info</a></li><li><a href="#support">Returns</a></li><li><a href="#support">Track Order</a></li></ul>
+          <ul>
+            <li><Link href="/#support">Shipping Info</Link></li>
+            <li><Link href="/#support">Returns</Link></li>
+            <li><Link href="/#support">Track Order</Link></li>
+          </ul>
         </div>
         <div>
           <h4>Company</h4>
-          <ul><li><a href="#about">About Us</a></li><li><a href="#">Privacy Policy</a></li><li><a href="#">Terms of Service</a></li></ul>
+          <ul>
+            <li><Link href="/#about">About Us</Link></li>
+            <li><Link href="/privacy">Privacy Policy</Link></li>
+            <li><Link href="/terms">Terms of Service</Link></li>
+          </ul>
         </div>
       </div>
       <div className="footer-bottom">

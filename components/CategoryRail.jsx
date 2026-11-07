@@ -1,9 +1,13 @@
-import { CATEGORIES } from "@/lib/products";
+export default function CategoryRail({
+  categories = [],
+  activeCategory,
+  onSelect,
+}) {
+  if (categories.length === 0) return null;
 
-export default function CategoryRail({ activeCategory, onSelect }) {
   return (
     <div className="category-rail">
-      {CATEGORIES.map((c) => (
+      {categories.map((c) => (
         <button
           key={c}
           className={`chip${c === activeCategory ? " active" : ""}`}
