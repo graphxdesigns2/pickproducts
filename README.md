@@ -28,7 +28,7 @@ Also used: `BLOB_PUBLIC_READ_WRITE_TOKEN`, `CJ_API_KEY`, `CRON_SECRET`,
 `/api/cj/auth`, `/api/cj/import`, `/api/cj/products` and `/api/cj/sync` require an admin session. Log in at `/admin` and call them from the same browser, or send the `payload-token` cookie from a tool.
 
 The daily Vercel cron calls `GET /api/cj/sync`, which works through CJ's whole
-catalogue and keeps a resumable cursor in the `cj-sync-state` global, so a pass
+catalogue and keeps a resumable cursor in Payload's key/value store, so a pass
 that outlives the function timeout continues on the next run.
 
 Admins can also trigger a sync by hand:
@@ -39,10 +39,10 @@ Admins can also trigger a sync by hand:
 
 Each sync also sets each product's category. CJ's category levels are folded
 into the storefront categories in `lib/cjCategories.ts`; missing categories are
-created automatically and every product's CJ category path is stored in
-`cjCategory`. The response lists how many products landed in each category.
-Because the category is written on every sync, a manual category change in the
-admin is overwritten by the next sync for CJ products.
+created automatically. The response lists how many products landed in each
+category (`results.categories`). Because the category is written on every sync,
+a manual category change in the admin is overwritten by the next sync for CJ
+products.
 
 New products are imported with `trending`/`carousel` off, so tick those in the
 admin if they should appear on the homepage.

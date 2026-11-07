@@ -105,14 +105,6 @@ function firstMatch(value: string): StorefrontCategory | null {
   return null;
 }
 
-/** Join the CJ category levels into a readable path, e.g. "Women's Clothing > Tops". */
-export function cjCategoryPath(item: any): string {
-  return [item?.oneCategoryName, item?.twoCategoryName, item?.threeCategoryName]
-    .map((part) => (typeof part === "string" ? part.trim() : ""))
-    .filter(Boolean)
-    .join(" > ");
-}
-
 /**
  * Pick a storefront category for a CJ product. Prefers CJ's own category
  * levels; falls back to keywords in the product title when CJ returns no

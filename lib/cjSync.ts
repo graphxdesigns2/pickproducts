@@ -1,6 +1,5 @@
 import type { Payload } from "payload";
 import {
-  cjCategoryPath,
   ensureCategoryCache,
   resolveCategoryName,
   type CategoryCache,
@@ -9,8 +8,8 @@ import {
 
 const CJ_BASE = "https://developers.cjdropshipping.com/api2.0/v1";
 
-/** Slug of the Payload global that remembers where the next full pass starts. */
-export const CJ_SYNC_STATE_SLUG = "cj-sync-state";
+/** Key in Payload's built-in key/value store where the sync cursor lives. */
+const SYNC_CURSOR_KEY = "cj-sync-cursor";
 
 export type SyncError = {
   pid: string;
@@ -177,7 +176,6 @@ export async function syncCjPage(
         cjSku: item.sku || item.productSku || "",
         cjCostPrice: wholesaleCost,
         cjImage: item.bigImage || item.productImage || "",
-        cjCategory: cjCategoryPath(item),
         ...(categoryId !== undefined ? { cat: categoryId } : {}),
       };
 
@@ -215,15 +213,17 @@ export async function syncCjPage(
   return result;
 }
 
+/**
+ * Read the resume page from Payload's key/value store. This uses the built-in
+ * `payload-kv` collection, so it needs no extra table of its own.
+ */
 async function readCursor(payload: Payload): Promise<number> {
   try {
-    const state = await payload.findGlobal({
-      slug: CJ_SYNC_STATE_SLUG,
-      depth: 0,
-    });
-    const next = Number((state as any)?.nextPage);
+    const state = await payload.kv.get<{ nextPage?: number }>(SYNC_CURSOR_KEY);
+    const next = Number(state?.nextPage);
     return Number.isFinite(next) && next >= 1 ? Math.floor(next) : 1;
-  } catch {
+  } catch (error) {
+    console.error("Could not read CJ sync cursor; starting at page 1:", error);
     return 1;
   }
 }
@@ -234,13 +234,10 @@ async function writeCursor(
   summary: Record<string, unknown>
 ): Promise<void> {
   try {
-    await payload.updateGlobal({
-      slug: CJ_SYNC_STATE_SLUG,
-      data: {
-        nextPage,
-        lastRunAt: new Date().toISOString(),
-        lastResult: summary,
-      },
+    await payload.kv.set(SYNC_CURSOR_KEY, {
+      nextPage,
+      lastRunAt: new Date().toISOString(),
+      lastResult: summary,
     });
   } catch (error) {
     // A failed cursor write must not fail the sync itself; the next run simply

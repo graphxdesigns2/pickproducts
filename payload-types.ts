@@ -94,12 +94,8 @@ export interface Config {
     defaultIDType: number;
   };
   fallbackLocale: null;
-  globals: {
-    'cj-sync-state': CjSyncState;
-  };
-  globalsSelect: {
-    'cj-sync-state': CjSyncStateSelect<false> | CjSyncStateSelect<true>;
-  };
+  globals: {};
+  globalsSelect: {};
   locale: null;
   widgets: {
     collections: CollectionsWidget;
@@ -223,10 +219,6 @@ export interface Product {
    * Direct image CDN URL from CJ Dropshipping
    */
   cjImage?: string | null;
-  /**
-   * Category path reported by CJ, e.g. "Women's Clothing > Tops > Hoodies".
-   */
-  cjCategory?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -445,7 +437,6 @@ export interface ProductsSelect<T extends boolean = true> {
   cjSku?: T;
   cjCostPrice?: T;
   cjImage?: T;
-  cjCategory?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -526,43 +517,6 @@ export interface PayloadMigrationsSelect<T extends boolean = true> {
   batch?: T;
   updatedAt?: T;
   createdAt?: T;
-}
-/**
- * Where the next CJ product sync starts. Resets to page 1 after a full pass.
- *
- * This interface was referenced by `Config`'s JSON-Schema
- * via the `definition` "cj-sync-state".
- */
-export interface CjSyncState {
-  id: number;
-  /**
-   * CJ product page the next sync starts from.
-   */
-  nextPage?: number | null;
-  lastRunAt?: string | null;
-  lastResult?:
-    | {
-        [k: string]: unknown;
-      }
-    | unknown[]
-    | string
-    | number
-    | boolean
-    | null;
-  updatedAt?: string | null;
-  createdAt?: string | null;
-}
-/**
- * This interface was referenced by `Config`'s JSON-Schema
- * via the `definition` "cj-sync-state_select".
- */
-export interface CjSyncStateSelect<T extends boolean = true> {
-  nextPage?: T;
-  lastRunAt?: T;
-  lastResult?: T;
-  updatedAt?: T;
-  createdAt?: T;
-  globalType?: T;
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema

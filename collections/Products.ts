@@ -99,16 +99,6 @@ export const Products: CollectionConfig = {
         description: 'Direct image CDN URL from CJ Dropshipping',
       },
     },
-    {
-      name: 'cjCategory',
-      type: 'text',
-      label: 'CJ Category Path',
-      admin: {
-        description:
-          'Category path reported by CJ, e.g. "Women\'s Clothing > Tops > Hoodies".',
-        readOnly: true,
-      },
-    },
   ],
 }
 // Trigger commit

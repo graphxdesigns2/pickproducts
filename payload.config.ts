@@ -11,7 +11,6 @@ import { Users } from "./collections/Users";
 import { Media } from "./collections/Media";
 import { Products } from "./collections/Products";
 import { Customers } from "./collections/Customers";
-import { CjSyncState } from "./globals/CjSyncState";
 
 const filename = fileURLToPath(import.meta.url);
 const dirname = path.dirname(filename);
@@ -25,7 +24,6 @@ export default buildConfig({
     },
   },
   collections: [Users, Media, Products, Customers, Categories],
-  globals: [CjSyncState],
   editor: lexicalEditor(),
   secret: process.env.PAYLOAD_SECRET || "",
   typescript: {
