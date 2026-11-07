@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { authorizeCjRequest } from "@/lib/cjAuth";
 
 // Cache token in memory during warm runtime
 let cachedToken: { token: string; expiresAt: number } | null = null;
@@ -38,6 +39,9 @@ async function getCJAccessToken(apiKey: string) {
 }
 
 export async function GET(request: Request) {
+  const auth = await authorizeCjRequest(request);
+  if ("response" in auth) return auth.response;
+
   const apiKey = process.env.CJ_API_KEY;
 
   if (!apiKey) {

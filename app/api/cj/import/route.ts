@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { getPayload } from "payload";
 import config from "@payload-config";
+import { authorizeCjRequest } from "@/lib/cjAuth";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await authorizeCjRequest(request);
+  if ("response" in auth) return auth.response;
+
   const apiKey = process.env.CJ_API_KEY;
 
   if (!apiKey) {

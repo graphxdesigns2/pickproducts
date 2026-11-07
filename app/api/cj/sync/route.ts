@@ -1,156 +1,99 @@
-import { NextResponse } from 'next/server'
-import { getPayload } from 'payload'
-import config from '@payload-config'
+import { NextResponse } from "next/server";
+import { getPayload } from "payload";
+import config from "@payload-config";
+import { authorizeCjRequest } from "@/lib/cjAuth";
+import { getCjAccessToken, syncCjAllPages, syncCjPage } from "@/lib/cjSync";
 
-export async function POST(request: Request) {
+// Give a full pass as much time as the hosting plan allows. Remaining pages are
+// picked up by the next cron run thanks to the stored cursor.
+export const maxDuration = 60;
+
+const DEFAULT_PAGE_SIZE = 100;
+const TIME_BUDGET_MS = 45_000;
+
+function parseSize(value: string | null): number {
+  const size = Number(value);
+  if (!Number.isFinite(size) || size < 1) return DEFAULT_PAGE_SIZE;
+  return Math.min(Math.floor(size), DEFAULT_PAGE_SIZE);
+}
+
+function requestedAll(request: Request): boolean {
+  const { searchParams } = new URL(request.url);
+  const flag = searchParams.get("all");
+  return flag === "1" || flag === "true";
+}
+
+function requestedPage(request: Request): number {
+  const { searchParams } = new URL(request.url);
+  const page = Number(searchParams.get("page"));
+  return Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+}
+
+function requestedSize(request: Request): number {
+  const { searchParams } = new URL(request.url);
+  return parseSize(searchParams.get("size"));
+}
+
+async function runSync(request: Request, { allByDefault = false } = {}) {
+  const apiKey = process.env.CJ_API_KEY;
+
+  if (!apiKey) {
+    return NextResponse.json(
+      { error: "CJ_API_KEY environment variable is not set." },
+      { status: 500 }
+    );
+  }
+
+  const size = requestedSize(request);
+
   try {
-    const payload = await getPayload({ config })
-    const apiKey = process.env.CJ_API_KEY
+    const payload = await getPayload({ config });
 
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: 'CJ_API_KEY environment variable is not set.' },
-        { status: 500 },
-      )
+    if (allByDefault || requestedAll(request)) {
+      const summary = await syncCjAllPages(payload, apiKey, {
+        size,
+        budgetMs: TIME_BUDGET_MS,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: summary.done
+          ? "Full CJ catalogue synced."
+          : `Synced ${summary.pagesProcessed} page(s); the next run continues from page ${summary.nextPage}.`,
+        results: summary,
+      });
     }
 
-    // 1. Get CJ Access Token
-    const authRes = await fetch(
-      'https://developers.cjdropshipping.com/api2.0/v1/authentication/getAccessToken',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey }),
-      },
-    )
-    const authData = await authRes.json()
-
-    if (!authRes.ok || authData.code !== 200 || !authData.data?.accessToken) {
-      return NextResponse.json(
-        { error: 'CJ Authentication failed', details: authData },
-        { status: 500 },
-      )
-    }
-
-    const accessToken = authData.data.accessToken
-
-    // Support optional page query param (e.g. /api/cj/sync?page=2)
-    const { searchParams } = new URL(request.url)
-    const page = searchParams.get('page') || '1'
-
-    // 2. Fetch 100 products per page from CJ
-    const cjRes = await fetch(
-      `https://developers.cjdropshipping.com/api2.0/v1/product/listV2?page=${page}&size=100`,
-      {
-        method: 'GET',
-        headers: {
-          'CJ-Access-Token': accessToken,
-          'access-token': accessToken,
-          'Content-Type': 'application/json',
-        },
-      },
-    )
-
-    const cjData = await cjRes.json()
-
-    if (!cjRes.ok || cjData.code !== 200) {
-      return NextResponse.json(
-        { error: 'Failed to fetch products from CJ', details: cjData },
-        { status: 500 },
-      )
-    }
-
-    const cjProducts =
-      cjData.data?.content?.[0]?.productList || cjData.data?.list || []
-
-    const results: {
-      totalFetched: number
-      created: number
-      updated: number
-      failed: number
-      errors: Array<{ pid: string; error: string; validationErrors?: any }>
-    } = {
-      totalFetched: cjProducts.length,
-      created: 0,
-      updated: 0,
-      failed: 0,
-      errors: [],
-    }
-
-    // 3. Upsert into Payload PostgreSQL Database by cjPid
-    for (const item of cjProducts) {
-      try {
-        const cjPid = item.id || item.pid || ''
-        const title = item.nameEn || item.productNameEn || item.productName || 'CJ Product'
-        
-        const rawPriceStr = (item.sellPrice || item.price || '0').toString().split(' ')[0]
-        const wholesaleCost = parseFloat(rawPriceStr) || 0
-
-        // 40% margin markup calculation
-        const retailPrice = parseFloat((wholesaleCost * 1.4).toFixed(2))
-        const finalPrice = retailPrice > 0 ? retailPrice : 19.99
-        const originalWasPrice = parseFloat((finalPrice * 1.25).toFixed(2))
-
-        const existing = await payload.find({
-          collection: 'products',
-          where: {
-            cjPid: {
-              equals: cjPid,
-            },
-          },
-          limit: 1,
-        })
-
-        const productData = {
-          name: title,
-          price: finalPrice,
-          was: originalWasPrice,
-          desc: item.description || title,
-          cjPid: cjPid,
-          cjSku: item.sku || item.productSku || '',
-          cjCostPrice: wholesaleCost,
-          cjImage: item.bigImage || item.productImage || '',
-        }
-
-        if (existing.docs.length > 0) {
-          await payload.update({
-            collection: 'products',
-            id: existing.docs[0].id,
-            data: productData,
-          })
-          results.updated++
-        } else {
-          await payload.create({
-            collection: 'products',
-            data: productData,
-          })
-          results.created++
-        }
-      } catch (err: any) {
-        console.error(`Error syncing CJ product ${item.id || item.pid}:`, err)
-        results.failed++
-        results.errors.push({
-          pid: item.id || item.pid || 'unknown',
-          error: err?.message || String(err),
-          validationErrors: err?.data || err?.errors || null,
-        })
-      }
-    }
+    const page = requestedPage(request);
+    const accessToken = await getCjAccessToken(apiKey);
+    const result = await syncCjPage(payload, accessToken, page, size);
 
     return NextResponse.json({
       success: true,
       message: `Processed CJ product sync (Page ${page})`,
-      results,
-    })
+      results: result,
+    });
   } catch (error: any) {
-    console.error('CJ Sync Route Error:', error)
+    console.error("CJ Sync Route Error:", error);
     return NextResponse.json(
-      { error: error.message || 'Internal Server Error' },
-      { status: 500 },
-    )
+      { error: error?.message || "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }
 
+export async function POST(request: Request) {
+  const auth = await authorizeCjRequest(request);
+  if ("response" in auth) return auth.response;
+
+  return runSync(request);
+}
+
 export async function GET(request: Request) {
-  return POST(request)
+  // Vercel Cron authenticates with CRON_SECRET and walks the whole catalogue.
+  // A logged-in admin can do the same with ?all=1, or sync one page with ?page=N.
+  const auth = await authorizeCjRequest(request, { allowCron: true });
+  if ("response" in auth) return auth.response;
+
+  return runSync(request, { allByDefault: auth.via === "cron" });
 }

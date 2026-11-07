@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
+import { authorizeCjRequest } from "@/lib/cjAuth";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await authorizeCjRequest(request);
+  if ("response" in auth) return auth.response;
+
   const apiKey = process.env.CJ_API_KEY;
 
   if (!apiKey) {
@@ -36,12 +40,19 @@ export async function GET() {
       );
     }
 
-    return NextResponse.json({
-      success: true,
-      message: "CJ authentication successful",
-      accessToken: data.data.accessToken,
-      accessTokenExpiryDate: data.data.accessTokenExpiryDate,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: "CJ authentication successful",
+        accessTokenExpiryDate: data.data.accessTokenExpiryDate,
+      },
+      {
+        headers: {
+          // Never let a credential check be cached by a CDN or browser.
+          "Cache-Control": "private, no-store",
+        },
+      }
+    );
   } catch (error) {
     console.error("CJ authentication error:", error);
 

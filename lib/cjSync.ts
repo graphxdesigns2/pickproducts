@@ -1,0 +1,291 @@
+import type { Payload } from "payload";
+
+const CJ_BASE = "https://developers.cjdropshipping.com/api2.0/v1";
+
+/** Slug of the Payload global that remembers where the next full pass starts. */
+export const CJ_SYNC_STATE_SLUG = "cj-sync-state";
+
+export type SyncError = {
+  pid: string;
+  error: string;
+  validationErrors?: unknown;
+};
+
+export type SyncPageResult = {
+  page: number;
+  fetched: number;
+  created: number;
+  updated: number;
+  failed: number;
+  hasMore: boolean;
+  errors: SyncError[];
+};
+
+export type SyncAllResult = {
+  startPage: number;
+  nextPage: number;
+  done: boolean;
+  pagesProcessed: number;
+  fetched: number;
+  created: number;
+  updated: number;
+  failed: number;
+  errors: SyncError[];
+  elapsedMs: number;
+};
+
+export async function getCjAccessToken(apiKey: string): Promise<string> {
+  const response = await fetch(`${CJ_BASE}/authentication/getAccessToken`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiKey }),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok || data.code !== 200 || !data.data?.accessToken) {
+    throw new Error(data.message || "CJ authentication failed");
+  }
+
+  return data.data.accessToken as string;
+}
+
+function parsePrice(value: unknown): number {
+  // CJ returns values like "12.34 USD" or "12.34--15.00".
+  const raw = String(value ?? "0").split(" ")[0].split("--")[0].trim();
+  const parsed = parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Fetch one page of CJ products and upsert them into Payload by CJ product id.
+ * The access token is passed in so a multi-page pass only authenticates once.
+ */
+export async function syncCjPage(
+  payload: Payload,
+  accessToken: string,
+  page: number,
+  size: number
+): Promise<SyncPageResult> {
+  const response = await fetch(
+    `${CJ_BASE}/product/listV2?page=${page}&size=${size}`,
+    {
+      method: "GET",
+      headers: {
+        "CJ-Access-Token": accessToken,
+        "access-token": accessToken,
+        "Content-Type": "application/json",
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok || data.code !== 200) {
+    throw new Error(data.message || "Failed to fetch products from CJ");
+  }
+
+  const products: any[] =
+    data.data?.content?.[0]?.productList || data.data?.list || [];
+  const total = typeof data.data?.total === "number" ? data.data.total : null;
+
+  const result: SyncPageResult = {
+    page,
+    fetched: products.length,
+    created: 0,
+    updated: 0,
+    failed: 0,
+    hasMore: total !== null ? page * size < total : products.length >= size,
+    errors: [],
+  };
+
+  // Look up all existing products for this page in one query instead of one
+  // query per product.
+  const pids = products
+    .map((item) => String(item.id || item.pid || ""))
+    .filter(Boolean);
+
+  const existingByPid = new Map<string, string | number>();
+  if (pids.length > 0) {
+    const existing = await payload.find({
+      collection: "products",
+      where: { cjPid: { in: pids } },
+      limit: pids.length,
+      pagination: false,
+      depth: 0,
+    });
+
+    for (const doc of existing.docs) {
+      const pid = String((doc as any).cjPid || "");
+      if (pid) existingByPid.set(pid, doc.id);
+    }
+  }
+
+  for (const item of products) {
+    const cjPid = String(item.id || item.pid || "");
+    if (!cjPid) {
+      result.failed++;
+      result.errors.push({ pid: "unknown", error: "Missing CJ product id" });
+      continue;
+    }
+
+    try {
+      const title =
+        item.nameEn || item.productNameEn || item.productName || "CJ Product";
+      const wholesaleCost = parsePrice(item.sellPrice ?? item.price);
+      const retailPrice = Number((wholesaleCost * 1.4).toFixed(2));
+      const finalPrice = retailPrice > 0 ? retailPrice : 19.99;
+
+      const productData = {
+        name: title,
+        price: finalPrice,
+        was: Number((finalPrice * 1.25).toFixed(2)),
+        desc: item.description || title,
+        cjPid,
+        cjSku: item.sku || item.productSku || "",
+        cjCostPrice: wholesaleCost,
+        cjImage: item.bigImage || item.productImage || "",
+      };
+
+      const existingId = existingByPid.get(cjPid);
+
+      if (existingId !== undefined) {
+        await payload.update({
+          collection: "products",
+          id: existingId,
+          data: productData,
+        });
+        result.updated++;
+      } else {
+        const created = await payload.create({
+          collection: "products",
+          data: productData,
+        });
+        existingByPid.set(cjPid, created.id);
+        result.created++;
+      }
+    } catch (error: any) {
+      console.error(`Error syncing CJ product ${cjPid}:`, error);
+      result.failed++;
+      result.errors.push({
+        pid: cjPid,
+        error: error?.message || String(error),
+        validationErrors: error?.data || error?.errors || null,
+      });
+    }
+  }
+
+  return result;
+}
+
+async function readCursor(payload: Payload): Promise<number> {
+  try {
+    const state = await payload.findGlobal({
+      slug: CJ_SYNC_STATE_SLUG,
+      depth: 0,
+    });
+    const next = Number((state as any)?.nextPage);
+    return Number.isFinite(next) && next >= 1 ? Math.floor(next) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+async function writeCursor(
+  payload: Payload,
+  nextPage: number,
+  summary: Record<string, unknown>
+): Promise<void> {
+  try {
+    await payload.updateGlobal({
+      slug: CJ_SYNC_STATE_SLUG,
+      data: {
+        nextPage,
+        lastRunAt: new Date().toISOString(),
+        lastResult: summary,
+      },
+    });
+  } catch (error) {
+    // A failed cursor write must not fail the sync itself; the next run simply
+    // starts from the stored page again.
+    console.error("Failed to save CJ sync cursor:", error);
+  }
+}
+
+/**
+ * Walk CJ pages starting at the stored cursor until the catalogue ends or the
+ * time budget runs out. The cursor is persisted, so on Vercel a pass that does
+ * not finish resumes where it stopped on the next cron run.
+ */
+export async function syncCjAllPages(
+  payload: Payload,
+  apiKey: string,
+  {
+    size = 100,
+    budgetMs = 45_000,
+    maxPages = 200,
+    startPage,
+  }: {
+    size?: number;
+    budgetMs?: number;
+    maxPages?: number;
+    startPage?: number;
+  } = {}
+): Promise<SyncAllResult> {
+  const started = Date.now();
+  const resumePage = startPage ?? (await readCursor(payload));
+  const accessToken = await getCjAccessToken(apiKey);
+
+  const summary: SyncAllResult = {
+    startPage: resumePage,
+    nextPage: resumePage,
+    done: false,
+    pagesProcessed: 0,
+    fetched: 0,
+    created: 0,
+    updated: 0,
+    failed: 0,
+    errors: [],
+    elapsedMs: 0,
+  };
+
+  let page = resumePage;
+
+  while (
+    Date.now() - started < budgetMs &&
+    summary.pagesProcessed < maxPages
+  ) {
+    const result = await syncCjPage(payload, accessToken, page, size);
+
+    summary.pagesProcessed++;
+    summary.fetched += result.fetched;
+    summary.created += result.created;
+    summary.updated += result.updated;
+    summary.failed += result.failed;
+    // Keep the response small: only the first few errors are useful in a log.
+    if (summary.errors.length < 50) {
+      summary.errors.push(...result.errors.slice(0, 50 - summary.errors.length));
+    }
+    summary.nextPage = page + 1;
+
+    if (!result.hasMore) {
+      summary.done = true;
+      summary.nextPage = 1; // next pass starts over from page 1
+      break;
+    }
+
+    page++;
+  }
+
+  summary.elapsedMs = Date.now() - started;
+
+  await writeCursor(payload, summary.nextPage, {
+    done: summary.done,
+    pagesProcessed: summary.pagesProcessed,
+    created: summary.created,
+    updated: summary.updated,
+    failed: summary.failed,
+  });
+
+  return summary;
+}
