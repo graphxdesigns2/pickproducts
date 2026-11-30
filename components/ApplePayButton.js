@@ -10,6 +10,14 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
     let cancelled = false;
 
     async function setupApplePay() {
+      // Apple Pay on the web only exists in Safari/WebKit. PayPal's
+      // `isEligible` flag is account-wide and also returns true in Chrome,
+      // where the payment sheet can never open, so check the platform first.
+      if (typeof window === "undefined" || !window.ApplePaySession) {
+        setStatus("ineligible");
+        return;
+      }
+
       // Poll until the PayPal SDK loaded the Applepay component
       const ready = await waitFor(() => window.paypal?.Applepay);
       if (!ready || cancelled) {
@@ -116,7 +124,7 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
   if (status === "ineligible" || !isEligible) {
     return (
       <div className="notice" style={{ marginTop: "16px" }}>
-        Apple Pay isn't available on this browser or device right now — try PayPal or Google Pay instead.
+        Apple Pay isn&apos;t available on this browser or device right now — try PayPal or Google Pay instead.
       </div>
     );
   }
@@ -124,7 +132,7 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
   if (status === "error") {
     return (
       <div className="notice" style={{ marginTop: "16px" }}>
-        Apple Pay couldn't load. Try PayPal or Google Pay instead.
+        Apple Pay couldn&apos;t load. Try PayPal or Google Pay instead.
       </div>
     );
   }

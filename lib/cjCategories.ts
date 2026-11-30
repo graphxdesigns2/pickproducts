@@ -51,7 +51,7 @@ const CATEGORY_RULES: Rule[] = [
   },
   {
     name: "Beauty & Health",
-    pattern: /beauty|cosmetic|makeup|make-up|skin\s*care|skincare|\bhair\b|\bnails?\b|manicure|pedicure|eyebrow|lip\s*(?:stick|gloss|lacquer)|antibacterial|throat|health|personal\s*care|massage|fragrance|perfume|\bcomb\b/i,
+    pattern: /beauty|cosmetic|makeup|make-up|skin\s*care|skincare|\bhair\b|\bnails?\b|manicure|pedicure|eyebrow|eyelash|false\s*lash|\blash(?:es)?\b|eyeliner|lip\s*(?:stick|gloss|lacquer)|antibacterial|throat|health|personal\s*care|massage|fragrance|perfume|\bcomb\b/i,
   },
   {
     name: "Baby",

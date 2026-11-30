@@ -25,7 +25,7 @@ Also used: `BLOB_PUBLIC_READ_WRITE_TOKEN`, `CJ_API_KEY`, `CRON_SECRET`,
 
 ## CJ admin routes
 
-`/api/cj/auth`, `/api/cj/products`, `/api/cj/sync`, `/api/cj/details` and `/api/cj/cleanup` require an admin session. Log in at `/admin` and call them from the same browser, or send the `payload-token` cookie from a tool.
+`/api/cj/auth`, `/api/cj/products`, `/api/cj/sync`, `/api/cj/import`, `/api/cj/details` and `/api/cj/cleanup` require an admin session. Log in at `/admin` and call them from the same browser, or send the `payload-token` cookie from a tool.
 
 The daily Vercel cron calls `GET /api/cj/sync`, which works through CJ's whole
 catalogue and keeps a resumable cursor in Payload's key/value store, so a pass
@@ -46,6 +46,25 @@ products.
 
 New products are imported with `trending`/`carousel` off, so tick those in the
 admin if they should appear on the homepage.
+
+## Import products by keyword
+
+The full sync walks CJ's catalogue, but you can also pull in every product
+matching a search keyword — for example to add more eyelashes without waiting
+for a full pass:
+
+- `GET /api/cj/import?q=eyelash` — import the next pages of CJ results for "eyelash"
+- `GET /api/cj/import?q=eyelash&reset=1` — start over from page 1
+- `GET /api/cj/import?q=eyelash&page=3` — import just one page (100 products)
+- `GET /api/cj/import?q=eyelash&status=1` — show the stored cursor
+
+`q` defaults to `eyelash`. The cursor is stored per keyword, so a run that hits
+the function timeout continues on the next call. Run `?q=lashes` as well to
+catch listings that do not use the word "eyelash"; each keyword has its own
+cursor. Imported products are upserted by CJ product id, priced with the same
+1.4× markup as the full sync, and lashes land in **Beauty & Health**. They
+arrive with `trending`/`carousel` off; tick those in the admin if they should
+appear on the homepage.
 
 The sync also imports CJ's description and category data in the same request.
 Products that already existed before descriptions were imported can be filled
@@ -74,3 +93,43 @@ Authorization: Bearer $CRON_SECRET
 ```
 
 Set `CRON_SECRET` in the Vercel project (and in `.env.local` when testing the cron path). Without it, cron requests are rejected. `/api/cj/auth` no longer returns the CJ access token; if this project was deployed with the old open routes, rotate `CJ_API_KEY`.
+
+## Checkout and orders
+
+Checkout goes through PayPal (PayPal, Google Pay or Apple Pay), and every
+attempt is stored in the **Orders** collection.
+
+1. `POST /api/paypal/create-order` validates the cart, re-prices every line from
+   the database, and writes the order as `pending` *before* calling PayPal. The
+   PayPal order carries `custom_id` (the Payload order id) and `invoice_id`
+   (the order number) so a capture can always be matched back.
+2. `POST /api/paypal/capture-order` captures the payment, then marks the order
+   `paid`, stores the PayPal capture id, the captured amount and the payer's
+   address/email. A capture whose amount differs from the stored total is kept
+   but flagged with `payment.amountMismatch`.
+3. Both routes are idempotent: retries reuse the same `PayPal-Request-Id`, and
+   an order that is already paid is reported from the database instead of being
+   captured twice.
+
+Cart input is validated server-side: whole quantities between 1 and 99 per
+line, at most 50 lines, duplicate product/size pairs merged, and unknown or
+zero-priced products rejected with a 4xx instead of a 500.
+
+Customers see their own paid orders at `/account/orders`; the Orders collection
+only returns the signed-in customer's records. Guest orders (no session at
+checkout) are visible to admins only.
+
+### Fulfilment
+
+Orders arrive with `fulfillment.status = unfulfilled`. Each line keeps the CJ
+product id and SKU it was bought as, so an order can still be fulfilled after
+the product is re-synced or deleted. After placing the order with CJ, record the
+supplier order id and tracking number in the admin; the customer's order page
+shows the tracking link once it is set.
+
+### Going live
+
+`lib/paypal.js` only uses the live PayPal API when `PAYPAL_ENV` is exactly
+`live`. Set `PAYPAL_ENV`, `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`,
+`NEXT_PUBLIC_PAYPAL_ENV` and `NEXT_PUBLIC_PAYPAL_CLIENT_ID` to their live
+values, otherwise checkout still charges sandbox accounts.

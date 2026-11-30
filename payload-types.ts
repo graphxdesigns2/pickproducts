@@ -73,6 +73,7 @@ export interface Config {
     products: Product;
     customers: Customer;
     categories: Category;
+    orders: Order;
     'payload-kv': PayloadKv;
     'payload-locked-documents': PayloadLockedDocument;
     'payload-preferences': PayloadPreference;
@@ -85,6 +86,7 @@ export interface Config {
     products: ProductsSelect<false> | ProductsSelect<true>;
     customers: CustomersSelect<false> | CustomersSelect<true>;
     categories: CategoriesSelect<false> | CategoriesSelect<true>;
+    orders: OrdersSelect<false> | OrdersSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
     'payload-preferences': PayloadPreferencesSelect<false> | PayloadPreferencesSelect<true>;
@@ -277,6 +279,82 @@ export interface Customer {
     | null;
   password?: string | null;
   collection: 'customers';
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "orders".
+ */
+export interface Order {
+  id: number;
+  /**
+   * Shown to the customer on the confirmation and in their account.
+   */
+  orderNumber: string;
+  status: 'pending' | 'paid' | 'refunded' | 'cancelled';
+  /**
+   * Taken from the PayPal payer when the payment is captured.
+   */
+  email?: string | null;
+  /**
+   * Set when the buyer was logged in at checkout.
+   */
+  customer?: (number | null) | Customer;
+  subtotal: number;
+  shippingCost: number;
+  tax: number;
+  total: number;
+  currency: string;
+  items: {
+    product: number | Product;
+    name: string;
+    /**
+     * Variant chosen on the product page, if any.
+     */
+    size?: string | null;
+    price: number;
+    qty: number;
+    lineTotal: number;
+    cjPid?: string | null;
+    cjSku?: string | null;
+    id?: string | null;
+  }[];
+  payment: {
+    provider?: ('paypal' | 'googlepay' | 'applepay') | null;
+    paypalOrderId?: string | null;
+    paypalCaptureId?: string | null;
+    capturedAmount?: number | null;
+    /**
+     * Set automatically when PayPal captured something other than the stored total.
+     */
+    amountMismatch?: boolean | null;
+    paidAt?: string | null;
+    /**
+     * Filled in when a capture attempt fails; cleared on success.
+     */
+    lastError?: string | null;
+  };
+  shippingAddress: {
+    name?: string | null;
+    line1?: string | null;
+    line2?: string | null;
+    city?: string | null;
+    state?: string | null;
+    postalCode?: string | null;
+    countryCode?: string | null;
+  };
+  fulfillment: {
+    status?: ('unfulfilled' | 'submitted' | 'shipped' | 'delivered') | null;
+    cjOrderId?: string | null;
+    trackingNumber?: string | null;
+    trackingUrl?: string | null;
+    shippedAt?: string | null;
+  };
+  /**
+   * Internal notes (not shown to the customer).
+   */
+  notes?: string | null;
+  updatedAt: string;
+  createdAt: string;
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
@@ -475,6 +553,68 @@ export interface CustomersSelect<T extends boolean = true> {
  */
 export interface CategoriesSelect<T extends boolean = true> {
   name?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "orders_select".
+ */
+export interface OrdersSelect<T extends boolean = true> {
+  orderNumber?: T;
+  status?: T;
+  email?: T;
+  customer?: T;
+  subtotal?: T;
+  shippingCost?: T;
+  tax?: T;
+  total?: T;
+  currency?: T;
+  items?:
+    | T
+    | {
+        product?: T;
+        name?: T;
+        size?: T;
+        price?: T;
+        qty?: T;
+        lineTotal?: T;
+        cjPid?: T;
+        cjSku?: T;
+        id?: T;
+      };
+  payment?:
+    | T
+    | {
+        provider?: T;
+        paypalOrderId?: T;
+        paypalCaptureId?: T;
+        capturedAmount?: T;
+        amountMismatch?: T;
+        paidAt?: T;
+        lastError?: T;
+      };
+  shippingAddress?:
+    | T
+    | {
+        name?: T;
+        line1?: T;
+        line2?: T;
+        city?: T;
+        state?: T;
+        postalCode?: T;
+        countryCode?: T;
+      };
+  fulfillment?:
+    | T
+    | {
+        status?: T;
+        cjOrderId?: T;
+        trackingNumber?: T;
+        trackingUrl?: T;
+        shippedAt?: T;
+      };
+  notes?: T;
   updatedAt?: T;
   createdAt?: T;
 }

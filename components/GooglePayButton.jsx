@@ -90,7 +90,7 @@ export default function GooglePayButton({ total, createOrder, captureOrder, onEr
   if (status === "ineligible") {
     return (
       <div className="notice" style={{ marginTop: "16px" }}>
-        Google Pay isn't available in this browser right now — try PayPal instead.
+        Google Pay isn&apos;t available in this browser right now — try PayPal instead.
       </div>
     );
   }
@@ -98,7 +98,7 @@ export default function GooglePayButton({ total, createOrder, captureOrder, onEr
   if (status === "error") {
     return (
       <div className="notice" style={{ marginTop: "16px" }}>
-        Google Pay couldn't load. Try PayPal instead, or refresh the page.
+        Google Pay couldn&apos;t load. Try PayPal instead, or refresh the page.
       </div>
     );
   }

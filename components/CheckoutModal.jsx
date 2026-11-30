@@ -11,6 +11,9 @@ import ApplePayButton from "@/components/ApplePayButton";
 
 const PAYPAL_STYLE = { layout: "vertical", shape: "rect", label: "checkout" };
 
+/** Storefront payment ids -> the provider names stored on the order. */
+const PROVIDER_MAP = { paypal: "paypal", gpay: "googlepay", apay: "applepay" };
+
 export default function CheckoutModal({ isOpen, onClose }) {
   const { cart, clearCart } = useCart();
   const { showToast } = useToast();
@@ -22,10 +25,14 @@ export default function CheckoutModal({ isOpen, onClose }) {
   const itemCount = (cart || []).reduce((s, c) => s + (c.qty || c.quantity || 1), 0);
   const activeMethod = PAYMENT_METHODS.find((m) => m.id === selectedPayment);
 
-  function placeOrder() {
+  function placeOrder(order) {
     onClose();
     clearCart();
-    showToast("🎉 Order placed! Confirmation sent to your account.");
+    showToast(
+      order?.orderNumber
+        ? `🎉 Order ${order.orderNumber} placed. Keep this number for support.`
+        : "🎉 Order placed."
+    );
   }
 
   async function createOrder() {
@@ -34,9 +41,11 @@ export default function CheckoutModal({ isOpen, onClose }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          provider: PROVIDER_MAP[selectedPayment] || "paypal",
           cartItems: cart.map((c) => ({
             id: c.id || c.productId,
             qty: c.qty || c.quantity || 1,
+            size: c.size || undefined,
           })),
         }),
       });
@@ -56,7 +65,15 @@ export default function CheckoutModal({ isOpen, onClose }) {
     }
   }
 
+  /**
+   * Capture the PayPal order and record it.
+   *
+   * Throws on failure so the Google Pay and Apple Pay sheets show a failure
+   * instead of a green tick when the payment did not go through.
+   */
   async function captureOrder(data) {
+    let captureData;
+
     try {
       const res = await fetch("/api/paypal/capture-order", {
         method: "POST",
@@ -64,17 +81,21 @@ export default function CheckoutModal({ isOpen, onClose }) {
         body: JSON.stringify({ orderID: data.orderID }),
       });
 
-      const captureData = await res.json();
+      captureData = await res.json();
 
-      if (res.ok && captureData.status === "COMPLETED") {
-        placeOrder();
-      } else {
-        showToast("⚠️ Payment could not be completed. Please try again.");
+      if (!res.ok || captureData.status !== "COMPLETED") {
+        throw new Error(
+          captureData?.error || "Payment could not be completed. Please try again."
+        );
       }
     } catch (err) {
       console.error("captureOrder error:", err);
-      showToast("⚠️ Payment capture error. Please try again.");
+      showToast(`⚠️ ${err.message || "Payment capture error. Please try again."}`);
+      throw err;
     }
+
+    placeOrder(captureData);
+    return captureData;
   }
 
   function onError(err) {
@@ -142,7 +163,7 @@ export default function CheckoutModal({ isOpen, onClose }) {
                 fundingSource={FUNDING.PAYPAL}
                 style={PAYPAL_STYLE}
                 createOrder={createOrder}
-                onApprove={captureOrder}
+                onApprove={(data) => captureOrder(data).catch(() => {})}
                 onError={onError}
               />
             </div>

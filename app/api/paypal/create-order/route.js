@@ -1,52 +1,57 @@
 import { NextResponse } from "next/server";
 import { getPayload } from "payload";
 import configPromise from "@payload-config";
-import { getCartTotals } from "@/lib/pricing";
 import { getAccessToken, PAYPAL_API } from "@/lib/paypal";
+import {
+  CartError,
+  attachPaypalOrder,
+  createPendingOrder,
+  recordPaymentError,
+  resolveCart,
+} from "@/lib/orders";
+
+const PROVIDERS = new Set(["paypal", "googlepay", "applepay"]);
+
+function readProvider(body) {
+  const value = String(body?.provider || "").toLowerCase();
+  return PROVIDERS.has(value) ? value : "paypal";
+}
 
 export async function POST(request) {
+  let payloadCms = null;
+  let order = null;
+
   try {
     const body = await request.json();
-    const cartItems = body.cartItems || body.items;
 
-    if (!Array.isArray(cartItems) || cartItems.length === 0) {
-      return NextResponse.json(
-        { error: "Cart items are required" },
-        { status: 400 }
-      );
+    const config = await configPromise;
+    payloadCms = await getPayload({ config });
+
+    // Re-price from the database. The client's prices are ignored, and the
+    // quantities are validated here rather than trusted from the browser.
+    const cart = await resolveCart(payloadCms, body.cartItems || body.items);
+
+    // Link the order to the signed-in customer when there is one.
+    let customerId = null;
+    let customerEmail = null;
+    try {
+      const auth = await payloadCms.auth({ headers: request.headers });
+      if (auth?.user?.collection === "customers") {
+        customerId = auth.user.id;
+        customerEmail = auth.user.email;
+      }
+    } catch {
+      // Guest checkout: no session, nothing to link.
     }
 
-    // Await configPromise for Payload 3.0+ App Router compatibility
-    const config = await configPromise;
-    const payloadCms = await getPayload({ config });
-
-    // Fetch live product data from Payload CMS to prevent price mismatch
-    const cart = await Promise.all(
-      cartItems.map(async (item) => {
-        const productId = item.id || item.productId;
-        if (!productId) {
-          throw new Error("Missing product ID in cart item");
-        }
-
-        const product = await payloadCms.findByID({
-          collection: "products",
-          id: productId,
-        });
-
-        if (!product) {
-          throw new Error(`Unknown product id: ${productId}`);
-        }
-
-        const price = Number(product.price) || 0;
-        // Check for both 'qty' and 'quantity' to avoid defaulting to 1 incorrectly
-        const qty = Number(item.qty ?? item.quantity) || 1;
-
-        return { price, qty };
-      })
-    );
-
-    const { total } = getCartTotals(cart);
-    const formattedTotal = Number(total).toFixed(2);
+    // The order is written before PayPal is called so a failed or abandoned
+    // checkout still leaves a record of what the customer tried to buy.
+    order = await createPendingOrder(payloadCms, {
+      cart,
+      provider: readProvider(body),
+      customerId,
+      email: customerEmail,
+    });
 
     const accessToken = await getAccessToken();
 
@@ -55,14 +60,21 @@ export async function POST(request) {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json",
+        // Makes a retried request return the same PayPal order.
+        "PayPal-Request-Id": `create-${order.orderNumber}`,
       },
       body: JSON.stringify({
         intent: "CAPTURE",
         purchase_units: [
           {
+            // Echoed back on capture so the order can be found even if the
+            // local record is not yet linked to the PayPal order id.
+            custom_id: String(order.id),
+            invoice_id: order.orderNumber,
+            description: `PickMyProducts order ${order.orderNumber}`,
             amount: {
               currency_code: "USD",
-              value: formattedTotal,
+              value: Number(cart.totals.total).toFixed(2),
             },
           },
         ],
@@ -72,15 +84,43 @@ export async function POST(request) {
     if (!orderRes.ok) {
       const errText = await orderRes.text();
       console.error("PayPal API Error Response:", errText);
-      throw new Error(`PayPal API responded with status ${orderRes.status}`);
+      await recordPaymentError(
+        payloadCms,
+        order,
+        `PayPal create failed (${orderRes.status}): ${errText}`
+      );
+      return NextResponse.json(
+        { error: "We couldn't start the payment. Please try again." },
+        { status: 502 }
+      );
     }
 
-    const order = await orderRes.json();
-    return NextResponse.json({ id: order.id });
+    const paypalOrder = await orderRes.json();
+
+    await attachPaypalOrder(
+      payloadCms,
+      order.id,
+      paypalOrder.id,
+      readProvider(body)
+    );
+
+    return NextResponse.json({
+      id: paypalOrder.id,
+      orderNumber: order.orderNumber,
+    });
   } catch (error) {
+    if (error instanceof CartError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+
     console.error("PayPal Order Creation Error:", error);
+
+    if (payloadCms && order) {
+      await recordPaymentError(payloadCms, order, error?.message || String(error));
+    }
+
     return NextResponse.json(
-      { error: error.message || "Failed to create order" },
+      { error: error?.message || "Failed to create order" },
       { status: 500 }
     );
   }

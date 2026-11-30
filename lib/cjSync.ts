@@ -1,22 +1,17 @@
 import type { Payload } from "payload";
 import {
   ensureCategoryCache,
-  resolveCategoryName,
   type CategoryCache,
   type StorefrontCategory,
 } from "./cjCategories";
-import { cleanCjDescription } from "./cjDetails";
+import { upsertCjProducts, type CjUpsertError } from "./cjUpsert";
 
 const CJ_BASE = "https://developers.cjdropshipping.com/api2.0/v1";
 
 /** Key in Payload's built-in key/value store where the sync cursor lives. */
 const SYNC_CURSOR_KEY = "cj-sync-cursor";
 
-export type SyncError = {
-  pid: string;
-  error: string;
-  validationErrors?: unknown;
-};
+export type SyncError = CjUpsertError;
 
 export type SyncPageResult = {
   page: number;
@@ -57,13 +52,6 @@ export async function getCjAccessToken(apiKey: string): Promise<string> {
   }
 
   return data.data.accessToken as string;
-}
-
-function parsePrice(value: unknown): number {
-  // CJ returns values like "12.34 USD" or "12.34--15.00".
-  const raw = String(value ?? "0").split(" ")[0].split("--")[0].trim();
-  const parsed = parseFloat(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /**
@@ -141,116 +129,12 @@ export async function syncCjPage(
   // builds its own.
   const categoryCache = categories ?? (await ensureCategoryCache(payload));
 
-  // Look up all existing products for this page in one query instead of one
-  // query per product.
-  const pids = products
-    .map((item) => String(item.id || item.pid || ""))
-    .filter(Boolean);
-
-  type ExistingProduct = {
-    id: string | number;
-    price: number | null;
-    was: number | null;
-  };
-
-  const existingByPid = new Map<string, ExistingProduct>();
-  if (pids.length > 0) {
-    const existing = await payload.find({
-      collection: "products",
-      where: { cjPid: { in: pids } },
-      limit: pids.length,
-      pagination: false,
-      depth: 0,
-    });
-
-    for (const doc of existing.docs) {
-      const pid = String((doc as any).cjPid || "");
-      if (pid) {
-        existingByPid.set(pid, {
-          id: doc.id,
-          price:
-            typeof (doc as any).price === "number" ? (doc as any).price : null,
-          was: typeof (doc as any).was === "number" ? (doc as any).was : null,
-        });
-      }
-    }
-  }
-
-  for (const item of products) {
-    const cjPid = String(item.id || item.pid || "");
-    if (!cjPid) {
-      result.failed++;
-      result.errors.push({ pid: "unknown", error: "Missing CJ product id" });
-      continue;
-    }
-
-    try {
-      const title =
-        item.nameEn || item.productNameEn || item.productName || "CJ Product";
-      const wholesaleCost = parsePrice(item.sellPrice ?? item.price);
-      const retailPrice = Number((wholesaleCost * 1.4).toFixed(2));
-      const finalPrice = retailPrice > 0 ? retailPrice : 19.99;
-
-      const categoryName = resolveCategoryName(item);
-      const categoryId = categoryCache.get(categoryName.toLowerCase());
-      const description = cleanCjDescription(item.description);
-
-      const productData: Record<string, unknown> = {
-        name: title,
-        price: finalPrice,
-        cjPid,
-        cjSku: item.sku || item.productSku || "",
-        cjCostPrice: wholesaleCost,
-        cjImage: item.bigImage || item.productImage || "",
-        ...(description ? { desc: description } : {}),
-        ...(categoryId !== undefined ? { cat: categoryId } : {}),
-      };
-
-      result.categories[categoryName] =
-        (result.categories[categoryName] || 0) + 1;
-
-      const existing = existingByPid.get(cjPid);
-
-      if (existing !== undefined) {
-        // The old sync wrote a fake "was" price (price × 1.25) on every
-        // product. Clear only that fabricated value; a real sale price set in
-        // the admin is left alone.
-        if (
-          existing.was !== null &&
-          existing.price !== null &&
-          Math.abs(existing.was - existing.price * 1.25) <= 0.02
-        ) {
-          productData.was = null;
-        }
-
-        await payload.update({
-          collection: "products",
-          id: existing.id,
-          data: productData,
-        });
-        result.updated++;
-      } else {
-        const created = await payload.create({
-          collection: "products",
-          data: productData as any,
-        });
-        existingByPid.set(cjPid, {
-          id: created.id,
-          price: finalPrice,
-          was: null,
-        });
-        result.created++;
-      }
-    } catch (error: any) {
-      console.error(`Error syncing CJ product ${cjPid}:`, error);
-      result.failed++;
-      result.errors.push({
-        pid: cjPid,
-        error: error?.message || String(error),
-        validationErrors: error?.data || error?.errors || null,
-      });
-    }
-  }
+  const upsert = await upsertCjProducts(payload, products, categoryCache);
+  result.created = upsert.created;
+  result.updated = upsert.updated;
+  result.failed = upsert.failed;
+  result.categories = upsert.categories;
+  result.errors = upsert.errors;
 
   return result;
 }
