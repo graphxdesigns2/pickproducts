@@ -119,8 +119,9 @@ export async function POST(request) {
       await recordPaymentError(payloadCms, order, error?.message || String(error));
     }
 
+    // The raw error can contain SQL and parameters, so it stays in the logs.
     return NextResponse.json(
-      { error: error?.message || "Failed to create order" },
+      { error: "We couldn't start the payment. Please try again." },
       { status: 500 }
     );
   }

@@ -162,8 +162,9 @@ export async function POST(request) {
     return success(order, captureData);
   } catch (error) {
     console.error("PayPal Capture Error:", error);
+    // Keep the raw error (it can include provider internals) in the logs only.
     return NextResponse.json(
-      { error: error?.message || "Failed to capture order" },
+      { error: "We couldn't confirm the payment. Please contact support." },
       { status: 500 }
     );
   }
