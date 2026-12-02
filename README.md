@@ -127,6 +127,30 @@ the product is re-synced or deleted. After placing the order with CJ, record the
 supplier order id and tracking number in the admin; the customer's order page
 shows the tracking link once it is set.
 
+### Database schema in production
+
+`push: true` in `payload.config.ts` only takes effect when `NODE_ENV` is not
+`production` (`@payloadcms/db-postgres/dist/connect.js`). On Vercel the schema is
+therefore **never** pushed, and a new collection starts with no tables — writes
+fail with a Postgres "relation does not exist" error.
+
+After deploying a schema change, do one of:
+
+- run the app locally in development against the production `DATABASE_URL`
+  (`vercel env pull .env.local && npm run dev`) — the push runs on boot, or
+- with an admin session, call `GET /api/ops/ensure-schema`. It creates the
+  `orders` / `orders_items` tables with the DDL Payload would generate, and is
+  idempotent; `?dryRun=1` only reports what is missing.
+
+`ensure-schema` spells the DDL out because drizzle-kit cannot run on Vercel: the
+package is left out of the deployed function, and a bare `drizzle-kit/api`
+import is rewritten by Turbopack into a hashed module id that does not resolve
+(`Cannot find module 'drizzle-kit-<hash>/api'`). The route only needs the `pg`
+connection Payload already has.
+
+Both are stop-gaps. The repeatable fix is a migration: `payload migrate:create`
+to generate it, commit the file, then `payload migrate` against production.
+
 ### Going live
 
 `lib/paypal.js` only uses the live PayPal API when `PAYPAL_ENV` is exactly

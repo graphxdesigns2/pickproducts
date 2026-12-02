@@ -120,8 +120,13 @@ export async function POST(request) {
     }
 
     // The raw error can contain SQL and parameters, so it stays in the logs.
+    // The Postgres error class is safe to expose and tells a schema problem
+    // (42P01 = missing table, 42703 = missing column) from a payment one.
     return NextResponse.json(
-      { error: "We couldn't start the payment. Please try again." },
+      {
+        error: "We couldn't start the payment. Please try again.",
+        code: error?.code ?? error?.cause?.code ?? null,
+      },
       { status: 500 }
     );
   }

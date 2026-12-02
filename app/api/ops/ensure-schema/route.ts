@@ -1,51 +1,230 @@
 import { NextResponse } from "next/server";
 import { getPayload } from "payload";
 import config from "@payload-config";
-import { pushDevSchema } from "@payloadcms/drizzle";
 
-// Drizzle needs to diff the whole schema and issue DDL, so give it room.
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * One-shot schema push for production.
+ * DDL for the `orders` collection, in Payload's Postgres naming scheme.
  *
  * Payload only pushes schema changes when NODE_ENV is not `production`
- * (@payloadcms/db-postgres/dist/connect.js), so a newly added collection has no
- * tables on Vercel until a migration or a manual push runs. This endpoint runs
- * Payload's own push against the live database, which is how the `orders`
- * tables get created.
+ * (@payloadcms/db-postgres/dist/connect.js), so on Vercel a new collection has
+ * no tables and every checkout fails on `insert into "orders"`.
  *
- * Admin-only and idempotent: Payload skips it when nothing changed. It only
- * prompts (and aborts) if drizzle detects possible data loss, so it will not
- * drop columns behind your back.
+ * The statements are spelled out instead of running Payload's own push because
+ * drizzle-kit cannot be shipped: it is excluded from the deployed function and
+ * a bare `drizzle-kit/api` import is rewritten by Turbopack into a hashed
+ * external id that does not resolve ("Cannot find module
+ * 'drizzle-kit-<hash>/api'"). This route only needs the `pg` connection Payload
+ * already has.
  *
- * Delete this route once the migration story is in place.
+ * Everything is idempotent, so a partial run can be retried. Table, column and
+ * enum names match what Payload generates for collections/Orders.ts, which is
+ * why a later `payload migrate:create` sees no drift.
+ */
+const STATEMENTS = [
+  // --- enums ---------------------------------------------------------------
+  `DO $$ BEGIN
+     CREATE TYPE "enum_orders_status" AS ENUM ('pending', 'paid', 'refunded', 'cancelled');
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `DO $$ BEGIN
+     CREATE TYPE "enum_orders_payment_provider" AS ENUM ('paypal', 'googlepay', 'applepay');
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `DO $$ BEGIN
+     CREATE TYPE "enum_orders_fulfillment_status" AS ENUM ('unfulfilled', 'submitted', 'shipped', 'delivered');
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+
+  // --- orders --------------------------------------------------------------
+  `CREATE TABLE IF NOT EXISTS "orders" (
+     "id" serial PRIMARY KEY NOT NULL,
+     "order_number" varchar NOT NULL,
+     "status" "enum_orders_status" DEFAULT 'pending' NOT NULL,
+     "email" varchar,
+     "customer_id" integer,
+     "subtotal" numeric NOT NULL,
+     "shipping_cost" numeric NOT NULL,
+     "tax" numeric NOT NULL,
+     "total" numeric NOT NULL,
+     "currency" varchar DEFAULT 'USD' NOT NULL,
+     "payment_provider" "enum_orders_payment_provider" DEFAULT 'paypal',
+     "payment_paypal_order_id" varchar,
+     "payment_paypal_capture_id" varchar,
+     "payment_captured_amount" numeric,
+     "payment_amount_mismatch" boolean DEFAULT false,
+     "payment_paid_at" timestamp(3) with time zone,
+     "payment_last_error" varchar,
+     "shipping_address_name" varchar,
+     "shipping_address_line1" varchar,
+     "shipping_address_line2" varchar,
+     "shipping_address_city" varchar,
+     "shipping_address_state" varchar,
+     "shipping_address_postal_code" varchar,
+     "shipping_address_country_code" varchar,
+     "fulfillment_status" "enum_orders_fulfillment_status" DEFAULT 'unfulfilled',
+     "fulfillment_cj_order_id" varchar,
+     "fulfillment_tracking_number" varchar,
+     "fulfillment_tracking_url" varchar,
+     "fulfillment_shipped_at" timestamp(3) with time zone,
+     "notes" varchar,
+     "updated_at" timestamp(3) with time zone DEFAULT now() NOT NULL,
+     "created_at" timestamp(3) with time zone DEFAULT now() NOT NULL
+   )`,
+  `DO $$ BEGIN
+     ALTER TABLE "orders"
+       ADD CONSTRAINT "orders_customer_id_customers_id_fk"
+       FOREIGN KEY ("customer_id") REFERENCES "customers"("id")
+       ON DELETE set null ON UPDATE no action;
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "orders_order_number_idx" ON "orders" USING btree ("order_number")`,
+  `CREATE INDEX IF NOT EXISTS "orders_status_idx" ON "orders" USING btree ("status")`,
+  `CREATE INDEX IF NOT EXISTS "orders_customer_id_idx" ON "orders" USING btree ("customer_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_payment_payment_paypal_order_id_idx" ON "orders" USING btree ("payment_paypal_order_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_payment_payment_paypal_capture_id_idx" ON "orders" USING btree ("payment_paypal_capture_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_updated_at_idx" ON "orders" USING btree ("updated_at")`,
+  `CREATE INDEX IF NOT EXISTS "orders_created_at_idx" ON "orders" USING btree ("created_at")`,
+
+  // --- orders_items (the items array) --------------------------------------
+  `CREATE TABLE IF NOT EXISTS "orders_items" (
+     "_order" integer NOT NULL,
+     "_parent_id" integer NOT NULL,
+     "id" serial PRIMARY KEY NOT NULL,
+     "product_id" integer NOT NULL,
+     "name" varchar NOT NULL,
+     "size" varchar,
+     "price" numeric NOT NULL,
+     "qty" numeric NOT NULL,
+     "line_total" numeric NOT NULL,
+     "cj_pid" varchar,
+     "cj_sku" varchar
+   )`,
+  `DO $$ BEGIN
+     ALTER TABLE "orders_items"
+       ADD CONSTRAINT "orders_items_parent_id_fk"
+       FOREIGN KEY ("_parent_id") REFERENCES "orders"("id")
+       ON DELETE cascade ON UPDATE no action;
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `DO $$ BEGIN
+     ALTER TABLE "orders_items"
+       ADD CONSTRAINT "orders_items_product_id_products_id_fk"
+       FOREIGN KEY ("product_id") REFERENCES "products"("id")
+       ON DELETE set null ON UPDATE no action;
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `CREATE INDEX IF NOT EXISTS "orders_items_order_idx" ON "orders_items" USING btree ("_order")`,
+  `CREATE INDEX IF NOT EXISTS "orders_items_parent_id_idx" ON "orders_items" USING btree ("_parent_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_items_product_id_idx" ON "orders_items" USING btree ("product_id")`,
+];
+
+async function tableExists(payload: any, table: string): Promise<boolean> {
+  const result = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT to_regclass('public.${table}') AS reg`,
+  });
+  const row = result?.rows?.[0] as { reg?: string | null } | undefined;
+  return Boolean(row?.reg);
+}
+
+/**
+ * One-shot schema fix for production, admin only.
+ *
+ * Open it while logged into /admin:
+ *   GET /api/ops/ensure-schema            create the orders tables
+ *   GET /api/ops/ensure-schema?dryRun=1   only report what would run
+ *
+ * It is idempotent and does nothing once the tables exist. Delete it once a real
+ * Payload migration is in place.
  */
 export async function GET(request: Request) {
   const payload = await getPayload({ config });
 
   const { user } = await payload.auth({ headers: request.headers });
   if (!user || user.collection !== "users") {
+    const host = request.headers.get("host") || "this site";
     return NextResponse.json(
-      { error: "Admin authentication required." },
+      {
+        error: "Admin authentication required.",
+        hint: `Log into https://${host}/admin in this browser, then open this URL again. A storefront login (https://${host}/login) is a customer session and does not count, and an admin login on the other domain is a different cookie.`,
+      },
       { status: 401 }
     );
   }
 
+  const dryRun = new URL(request.url).searchParams.get("dryRun") === "1";
+
+  let ordersExists: boolean;
+  let itemsExists: boolean;
   try {
-    await pushDevSchema(payload.db as never);
-    return NextResponse.json({
-      success: true,
-      message: "Schema is up to date.",
-    });
+    ordersExists = await tableExists(payload, "orders");
+    itemsExists = await tableExists(payload, "orders_items");
   } catch (error: any) {
-    payload.logger.error(`Schema push failed: ${error?.message || error}`);
+    payload.logger.error(`Schema check failed: ${error?.message || error}`);
     return NextResponse.json(
       {
         success: false,
-        error: error?.message || "Schema push failed. Check the server logs.",
+        error: "Could not read the database schema. Check the server logs.",
       },
       { status: 500 }
     );
   }
+
+  if (ordersExists && itemsExists) {
+    return NextResponse.json({
+      success: true,
+      applied: false,
+      message: "Schema is already up to date.",
+      statements: [],
+    });
+  }
+
+  if (dryRun) {
+    return NextResponse.json({
+      success: true,
+      applied: false,
+      message: `Dry run: "orders" ${ordersExists ? "exists" : "is missing"}, "orders_items" ${itemsExists ? "exists" : "is missing"}. Nothing was executed.`,
+      statements: STATEMENTS,
+    });
+  }
+
+  const executed: string[] = [];
+  for (const statement of STATEMENTS) {
+    try {
+      await payload.db.execute({
+        drizzle: payload.db.drizzle,
+        raw: statement,
+      });
+      executed.push(statement);
+    } catch (error: any) {
+      payload.logger.error(
+        `Schema statement failed (${error?.code || "no code"}): ${error?.message || error}`
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          applied: executed.length > 0,
+          error: `Statement ${executed.length + 1} of ${STATEMENTS.length} failed: ${
+            error?.message || "unknown error"
+          }`,
+          executed,
+        },
+        { status: 500 }
+      );
+    }
+  }
+
+  // Prove the tables are usable rather than trusting the DDL.
+  const ok = (await tableExists(payload, "orders")) && (await tableExists(payload, "orders_items"));
+
+  payload.logger.info(
+    `Orders schema created (${executed.length} statements, verified: ${ok}).`
+  );
+
+  return NextResponse.json({
+    success: ok,
+    applied: true,
+    message: ok
+      ? "Orders tables created. Checkout can now record orders."
+      : "Statements ran but the tables are still missing; check the server logs.",
+    executed,
+  });
 }
