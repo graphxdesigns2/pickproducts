@@ -11,12 +11,16 @@ function generateRandomPassword() {
 // failed sign-in is debuggable without Vercel logs. Trim the details once Google
 // sign-in is confirmed working.
 function describeError(error) {
+  // DrizzleQueryError puts the useful part (Postgres code and message) on .cause
+  const cause = error?.cause;
+  const code = cause?.code ?? error?.code;
+  const message = (cause?.message || error?.message || String(error || ""))
+    .replace(/\s+/g, " ")
+    .trim();
   const parts = [];
-  if (error?.code !== undefined && error?.code !== null) parts.push(String(error.code));
-  if (error?.status !== undefined && error?.status !== null) parts.push(`status=${error.status}`);
-  const message = (error?.message || String(error || "")).replace(/\s+/g, " ").trim();
+  if (code !== undefined && code !== null) parts.push(String(code));
   if (message) parts.push(message);
-  return (parts.join(" ") || "unknown").slice(0, 200);
+  return (parts.join(" ") || "unknown").slice(0, 240);
 }
 
 function fail(origin, step, error) {

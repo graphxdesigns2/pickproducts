@@ -151,6 +151,22 @@ connection Payload already has.
 Both are stop-gaps. The repeatable fix is a migration: `payload migrate:create`
 to generate it, commit the file, then `payload migrate` against production.
 
+### Document locking is off
+
+Payload's per-document edit locks (`payload_locked_documents` and
+`payload_locked_documents_rels`) are also missing in production, and every
+update/delete calls `checkDocumentLockStatus`, which deletes from that table even
+when the caller passes `overrideLock`. In practice that made *any* write fail —
+Google sign-in (it updates the customer's password before logging them in) and
+marking an order paid were both stuck on
+`relation "payload_locked_documents" does not exist`.
+
+`payload.config.ts` therefore sets `lockDocuments: false` on every collection.
+That is supported by Payload and skips the lock table entirely. It removes the
+"someone else is editing this document" warning in the admin, which a
+single-editor store does not need. Once the lock tables exist (migration, or DDL
+in `ensure-schema`), the flag can be dropped to get the warning back.
+
 ### Going live
 
 `lib/paypal.js` only uses the live PayPal API when `PAYPAL_ENV` is exactly
