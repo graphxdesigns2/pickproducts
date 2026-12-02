@@ -1,7 +1,33 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useCustomer } from "@/context/CustomerContext";
+
+// Turns the ?error=... query Google's callback redirects with into a readable
+// message. Kept outside the component so the effect body stays trivial.
+function oauthErrorMessageFromLocation() {
+  if (typeof window === "undefined") return "";
+
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get("error");
+  if (!code) return "";
+
+  const step = params.get("step");
+  const detail = params.get("detail");
+
+  if (code === "missing_code") {
+    return "Google didn't send a sign-in code back. Please try again.";
+  }
+
+  if (code === "oauth_failed") {
+    return (
+      `Google sign-in failed${step ? ` at "${step}"` : ""}${detail ? ` (${detail})` : ""}. ` +
+      "Please try again, or log in with your email and password."
+    );
+  }
+
+  return "Google sign-in failed. Please try again.";
+}
 
 export default function LoginPage() {
   const { login, signup } = useCustomer();
@@ -12,7 +38,17 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");
+  const [oauthError, setOauthError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  // Google redirects back here with ?error=... when the callback fails. Read it
+  // from the URL in an effect so this page stays a plain client component.
+  useEffect(() => {
+    const message = oauthErrorMessageFromLocation();
+    if (!message) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOauthError(message);
+  }, []);
 
   function handleGoogleSignIn() {
     if (typeof window === "undefined") return;
@@ -63,6 +99,8 @@ export default function LoginPage() {
               ? "Log in to continue to your account."
               : "Sign up to save your cart and track orders."}
           </p>
+
+          {oauthError && <div className="auth-error">{oauthError}</div>}
 
           <button
             type="button"
@@ -142,7 +180,7 @@ export default function LoginPage() {
           <p className="auth-switch">
             {mode === "login" ? (
               <>
-                Don't have an account?{" "}
+                Don&apos;t have an account?{" "}
                 <button
                   type="button"
                   style={{ background: "none", border: "none", padding: 0, font: "inherit", cursor: "pointer", color: "inherit", textDecoration: "underline" }}
