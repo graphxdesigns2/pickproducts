@@ -13,7 +13,6 @@ function oauthErrorMessageFromLocation() {
   if (!code) return "";
 
   const step = params.get("step");
-  const detail = params.get("detail");
 
   if (code === "missing_code") {
     return "Google didn't send a sign-in code back. Please try again.";
@@ -21,7 +20,7 @@ function oauthErrorMessageFromLocation() {
 
   if (code === "oauth_failed") {
     return (
-      `Google sign-in failed${step ? ` at "${step}"` : ""}${detail ? ` (${detail})` : ""}. ` +
+      `Google sign-in failed${step ? ` at "${step}"` : ""}. ` +
       "Please try again, or log in with your email and password."
     );
   }

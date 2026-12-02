@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { OAuth2Client } from "google-auth-library";
 import { getPayload } from "payload";
 import config from "@payload-config";
@@ -7,71 +7,22 @@ function generateRandomPassword() {
   return Math.random().toString(36).slice(-16) + Math.random().toString(36).slice(-16);
 }
 
-// TEMPORARY diagnostics: keeps the failing step (and error code) in the URL so a
-// failed sign-in is debuggable without Vercel logs. Trim the details once Google
-// sign-in is confirmed working.
-function describeError(error) {
-  // DrizzleQueryError puts the useful part (Postgres code and message) on .cause
-  const cause = error?.cause;
-  const code = cause?.code ?? error?.code;
-  const message = (cause?.message || error?.message || String(error || ""))
-    .replace(/\s+/g, " ")
-    .trim();
-  const parts = [];
-  if (code !== undefined && code !== null) parts.push(String(code));
-  if (message) parts.push(message);
-  return (parts.join(" ") || "unknown").slice(0, 240);
-}
-
-function fail(origin, step, error) {
+// A failed sign-in lands on /login with the stage that broke. The full error is
+// logged server-side; the URL only carries the stage name so customers never see
+// Postgres messages.
+function fail(origin, step) {
   const url = new URL("/login", origin);
   url.searchParams.set("error", "oauth_failed");
   url.searchParams.set("step", step);
-  url.searchParams.set("detail", describeError(error));
   return NextResponse.redirect(url);
-}
-
-async function debugReport(origin) {
-  const serverClientId = process.env.GOOGLE_CLIENT_ID || "";
-  const publicClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
-
-  const report = {
-    redirectUri: `${origin}/api/auth/google/callback`,
-    serverClientId,
-    publicClientId,
-    hasGoogleClientSecret: Boolean(process.env.GOOGLE_CLIENT_SECRET),
-    clientIdsMatch: Boolean(serverClientId) && serverClientId === publicClientId,
-    nodeEnv: process.env.NODE_ENV || null,
-    database: null,
-  };
-
-  try {
-    const payloadCms = await getPayload({ config });
-    const result = await payloadCms.find({
-      collection: "customers",
-      limit: 1,
-      depth: 0,
-    });
-    report.database = { ok: true, totalDocs: result.totalDocs };
-  } catch (error) {
-    report.database = { ok: false, error: describeError(error) };
-  }
-
-  return NextResponse.json(report);
 }
 
 export async function GET(request) {
   const { searchParams, origin } = new URL(request.url);
 
-  // GET /api/auth/google/callback?debug=1 reports whether the server-side
-  // credentials and the customers table are actually usable in this deployment.
-  if (searchParams.get("debug") === "1") {
-    return debugReport(origin);
-  }
-
   const googleError = searchParams.get("error");
   if (googleError) {
-    return fail(origin, "google", googleError);
+    return fail(origin, "google");
   }
 
   const code = searchParams.get("code");
@@ -93,11 +44,11 @@ export async function GET(request) {
     ({ tokens } = await client.getToken(code));
   } catch (error) {
     console.error("Google OAuth token exchange failed:", error);
-    return fail(origin, "token_exchange", error);
+    return fail(origin, "token_exchange");
   }
 
   if (!tokens?.id_token) {
-    return fail(origin, "token_exchange", new Error("Google returned no id_token"));
+    return fail(origin, "token_exchange");
   }
 
   let profile;
@@ -109,12 +60,12 @@ export async function GET(request) {
     profile = ticket.getPayload();
   } catch (error) {
     console.error("Google OAuth token verification failed:", error);
-    return fail(origin, "verify_token", error);
+    return fail(origin, "verify_token");
   }
 
   const email = profile?.email;
   if (!email) {
-    return fail(origin, "verify_token", new Error("Google account has no email"));
+    return fail(origin, "verify_token");
   }
 
   let payloadCms;
@@ -122,7 +73,7 @@ export async function GET(request) {
     payloadCms = await getPayload({ config });
   } catch (error) {
     console.error("Google OAuth: Payload failed to initialise:", error);
-    return fail(origin, "payload_init", error);
+    return fail(origin, "payload_init");
   }
 
   const tempPassword = generateRandomPassword();
@@ -136,14 +87,14 @@ export async function GET(request) {
     });
 
     if (existing.docs.length > 0) {
-      // Existing customer — reset their password to our known temp value so we can log in
+      // Existing customer - reset their password to our known temp value so we can log in
       await payloadCms.update({
         collection: "customers",
         id: existing.docs[0].id,
         data: { password: tempPassword },
       });
     } else {
-      // New customer — create with our known temp password
+      // New customer - create with our known temp password
       await payloadCms.create({
         collection: "customers",
         data: {
@@ -155,7 +106,7 @@ export async function GET(request) {
     }
   } catch (error) {
     console.error("Google OAuth: customer lookup/create failed:", error);
-    return fail(origin, "customer_lookup", error);
+    return fail(origin, "customer_lookup");
   }
 
   let loginResult;
@@ -166,7 +117,7 @@ export async function GET(request) {
     });
   } catch (error) {
     console.error("Google OAuth: customer login failed:", error);
-    return fail(origin, "login", error);
+    return fail(origin, "login");
   }
 
   const response = NextResponse.redirect(new URL("/", origin));
