@@ -86,10 +86,14 @@ const STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS "orders_created_at_idx" ON "orders" USING btree ("created_at")`,
 
   // --- orders_items (the items array) --------------------------------------
+  // `id` is a varchar, not a serial: Payload stores each array row's id as a
+  // 24-char hex string (baseIDField's ObjectId), and inserts it explicitly.
+  // With a serial column every order fails with
+  // `invalid input syntax for type integer: "6b0fd5..."`.
   `CREATE TABLE IF NOT EXISTS "orders_items" (
      "_order" integer NOT NULL,
      "_parent_id" integer NOT NULL,
-     "id" serial PRIMARY KEY NOT NULL,
+     "id" varchar PRIMARY KEY NOT NULL,
      "product_id" integer NOT NULL,
      "name" varchar NOT NULL,
      "size" varchar,
@@ -99,6 +103,20 @@ const STATEMENTS = [
      "cj_pid" varchar,
      "cj_sku" varchar
    )`,
+  // Repair a table created by the earlier (wrong) DDL.
+  `DO $$ BEGIN
+     IF EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'orders_items'
+         AND column_name = 'id'
+         AND data_type NOT IN ('character varying', 'text')
+     ) THEN
+       ALTER TABLE "orders_items" ALTER COLUMN "id" DROP DEFAULT;
+       ALTER TABLE "orders_items" ALTER COLUMN "id" TYPE varchar USING "id"::varchar;
+       DROP SEQUENCE IF EXISTS "orders_items_id_seq" CASCADE;
+     END IF;
+   END $$`,
   `DO $$ BEGIN
      ALTER TABLE "orders_items"
        ADD CONSTRAINT "orders_items_parent_id_fk"
@@ -123,6 +141,26 @@ async function tableExists(payload: any, table: string): Promise<boolean> {
   });
   const row = result?.rows?.[0] as { reg?: string | null } | undefined;
   return Boolean(row?.reg);
+}
+
+/** Postgres data_type of a column, or null when the column does not exist. */
+async function columnType(
+  payload: any,
+  table: string,
+  column: string
+): Promise<string | null> {
+  const result = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT data_type FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = '${table}' AND column_name = '${column}'`,
+  });
+  const row = result?.rows?.[0] as { data_type?: string } | undefined;
+  return row?.data_type ?? null;
+}
+
+/** Array row ids must hold Payload's ObjectId hex strings. */
+function idColumnIsText(dataType: string | null): boolean {
+  return dataType === "character varying" || dataType === "text";
 }
 
 /**
@@ -154,9 +192,11 @@ export async function GET(request: Request) {
 
   let ordersExists: boolean;
   let itemsExists: boolean;
+  let itemIdType: string | null;
   try {
     ordersExists = await tableExists(payload, "orders");
     itemsExists = await tableExists(payload, "orders_items");
+    itemIdType = itemsExists ? await columnType(payload, "orders_items", "id") : null;
   } catch (error: any) {
     payload.logger.error(`Schema check failed: ${error?.message || error}`);
     return NextResponse.json(
@@ -168,11 +208,14 @@ export async function GET(request: Request) {
     );
   }
 
-  if (ordersExists && itemsExists) {
+  const needsIdRepair = itemsExists && !idColumnIsText(itemIdType);
+
+  if (ordersExists && itemsExists && !needsIdRepair) {
     return NextResponse.json({
       success: true,
       applied: false,
       message: "Schema is already up to date.",
+      ordersItemsIdType: itemIdType,
       statements: [],
     });
   }
@@ -181,7 +224,14 @@ export async function GET(request: Request) {
     return NextResponse.json({
       success: true,
       applied: false,
-      message: `Dry run: "orders" ${ordersExists ? "exists" : "is missing"}, "orders_items" ${itemsExists ? "exists" : "is missing"}. Nothing was executed.`,
+      message:
+        `Dry run: "orders" ${ordersExists ? "exists" : "is missing"}, ` +
+        `"orders_items" ${itemsExists ? "exists" : "is missing"}` +
+        (needsIdRepair
+          ? `, and its "id" column is ${itemIdType} instead of varchar (orders would fail to save).`
+          : ".") +
+        " Nothing was executed.",
+      ordersItemsIdType: itemIdType,
       statements: STATEMENTS,
     });
   }
@@ -213,18 +263,23 @@ export async function GET(request: Request) {
   }
 
   // Prove the tables are usable rather than trusting the DDL.
-  const ok = (await tableExists(payload, "orders")) && (await tableExists(payload, "orders_items"));
+  const verifiedIdType = await columnType(payload, "orders_items", "id");
+  const ok =
+    (await tableExists(payload, "orders")) &&
+    (await tableExists(payload, "orders_items")) &&
+    idColumnIsText(verifiedIdType);
 
   payload.logger.info(
-    `Orders schema created (${executed.length} statements, verified: ${ok}).`
+    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}).`
   );
 
   return NextResponse.json({
     success: ok,
     applied: true,
+    ordersItemsIdType: verifiedIdType,
     message: ok
-      ? "Orders tables created. Checkout can now record orders."
-      : "Statements ran but the tables are still missing; check the server logs.",
+      ? "Orders tables are ready. Checkout can now record orders."
+      : `Statements ran but "orders_items"."id" is ${verifiedIdType}; orders will still fail. Check the server logs.`,
     executed,
   });
 }

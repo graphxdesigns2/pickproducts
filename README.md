@@ -148,6 +148,14 @@ import is rewritten by Turbopack into a hashed module id that does not resolve
 (`Cannot find module 'drizzle-kit-<hash>/api'`). The route only needs the `pg`
 connection Payload already has.
 
+One detail the hand-written DDL must get right: array-row ids are **varchar**,
+not serial. Payload gives every array row a 24-character hex id and inserts it
+explicitly, so a serial `orders_items.id` rejects every order with
+`invalid input syntax for type integer: "6b0fd5…"` (SQLSTATE 22P02). The route
+creates the column as varchar, and repairs a table where an earlier run made it
+integer; its response reports `ordersItemsIdType` so the type can be checked.
+The same rule applies to any future array table (`products_sizes`).
+
 Both are stop-gaps. The repeatable fix is a migration: `payload migrate:create`
 to generate it, commit the file, then `payload migrate` against production.
 
