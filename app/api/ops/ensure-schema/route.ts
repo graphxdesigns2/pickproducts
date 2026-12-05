@@ -244,7 +244,14 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
   }
 
   const deleted: any[] = [];
-  const failed: Array<{ id: number; error: string }> = [];
+  const failed: Array<{
+    id: number;
+    error: string;
+    code?: string | null;
+    detail?: string | null;
+    constraint?: string | null;
+    table?: string | null;
+  }> = [];
 
   // Record the CJ ids first. Without this the daily catalogue sync would
   // simply create the products again on a later pass.
@@ -275,10 +282,20 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
       });
       deleted.push({ id: product.id, name: product.name });
     } catch (error: any) {
+      const cause = error?.cause ?? {};
       payload.logger.error(
-        `Cleanup: could not delete product ${product.id}: ${error?.message || error}`
+        `Cleanup: could not delete product ${product.id}: ${error?.message || error} ${cause?.detail || ""}`
       );
-      failed.push({ id: product.id, error: error?.message || String(error) });
+      failed.push({
+        id: product.id,
+        error: error?.message || String(error),
+        // The cause names the real problem: a foreign key, a null violation,
+        // a missing table. The wrapper message alone is useless.
+        code: cause?.code ?? error?.code ?? null,
+        detail: cause?.detail ?? null,
+        constraint: cause?.constraint ?? null,
+        table: cause?.table ?? null,
+      });
     }
   }
 
