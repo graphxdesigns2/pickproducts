@@ -156,6 +156,36 @@ nav.main-nav a:hover, nav.main-nav a:focus-visible{
 
 .header-actions{display:flex;align-items:center;gap:16px;flex-shrink:0;justify-self:end;}
 
+/* Currency picker: same surface, radius and gold focus as the search field. */
+.currency-wrap{position:relative;display:inline-flex;align-items:center;flex-shrink:0;}
+.currency-select{
+  appearance:none;-webkit-appearance:none;-moz-appearance:none;
+  padding:9px 30px 9px 12px;
+  background:var(--input-bg);
+  border:1.5px solid var(--border);
+  border-radius:10px;
+  color:var(--text);
+  font-family:inherit;font-size:12px;font-weight:700;
+  letter-spacing:.06em;text-transform:uppercase;line-height:1;
+  cursor:pointer;
+  transition:background .28s var(--ease),border-color .28s var(--ease),color .28s var(--ease),box-shadow .28s var(--ease);
+}
+.currency-select:hover{background:var(--surface-alt);border-color:rgba(201,162,75,0.45);}
+.currency-select:focus-visible{
+  outline:none;border-color:var(--gold-500);
+  box-shadow:0 0 0 3px rgba(201,162,75,0.18);
+}
+/* The native list is drawn by the OS; these keep it from flashing white. */
+.currency-select option{background:var(--surface);color:var(--text);}
+.currency-chevron{
+  position:absolute;right:11px;top:50%;transform:translateY(-50%);
+  color:var(--text-soft);pointer-events:none;
+  transition:color .28s var(--ease),transform .28s var(--ease);
+}
+.currency-select:hover ~ .currency-chevron,
+.currency-select:focus-visible ~ .currency-chevron{color:var(--gold-400);}
+
+
 .password-input-wrap {
   position: relative;
 }

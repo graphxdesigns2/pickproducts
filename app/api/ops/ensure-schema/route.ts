@@ -318,6 +318,63 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
 }
 
 /**
+ * Read-only diagnosis for a product that will not delete: which foreign keys
+ * point at `products`, how many rows reference this id, and whether a trigger
+ * or a lock is in the way.
+ */
+async function diagnoseProduct(payload: any, id: number) {
+  const fks = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT con.conname AS constraint,
+                 rel.relname AS referencing_table,
+                 att.attname AS referencing_column,
+                 con.confdeltype AS on_delete
+          FROM pg_constraint con
+          JOIN pg_class rel ON rel.oid = con.conrelid
+          JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = con.conkey[1]
+          WHERE con.contype = 'f'
+            AND con.confrelid = 'public.products'::regclass`,
+  });
+
+  const constraints: any[] = [];
+  for (const row of fks?.rows || []) {
+    let references = null;
+    try {
+      const count = await payload.db.execute({
+        drizzle: payload.db.drizzle,
+        raw: `SELECT count(*)::int AS n FROM "${row.referencing_table}" WHERE "${row.referencing_column}" = ${id}`,
+      });
+      references = count?.rows?.[0]?.n ?? null;
+    } catch (error: any) {
+      references = `error: ${error?.message || error}`;
+    }
+    constraints.push({ ...row, references });
+  }
+
+  const triggers = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT tgname AS name FROM pg_trigger
+          WHERE tgrelid = 'public.products'::regclass AND NOT tgisinternal`,
+  });
+
+  const locks = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT pid, state, wait_event_type, left(query, 120) AS query
+          FROM pg_stat_activity
+          WHERE datname = current_database() AND state <> 'idle'
+          LIMIT 10`,
+  });
+
+  return NextResponse.json({
+    success: true,
+    productId: id,
+    foreignKeys: constraints,
+    triggers: triggers?.rows || [],
+    activeQueries: locks?.rows || [],
+  });
+}
+
+/**
  * One-shot schema fix for production, admin only.
  *
  * Open it while logged into /admin:
@@ -347,6 +404,19 @@ export async function GET(request: Request) {
   }
 
   const params = new URL(request.url).searchParams;
+
+  // `?diag=3597` explains why a product cannot be deleted.
+  const diagId = Number(params.get("diag"));
+  if (Number.isInteger(diagId) && diagId > 0) {
+    try {
+      return await diagnoseProduct(payload, diagId);
+    } catch (error: any) {
+      return NextResponse.json(
+        { success: false, error: error?.message || String(error) },
+        { status: 500 }
+      );
+    }
+  }
 
   // Import cleanup runs instead of the schema work, so one route covers both
   // one-shot operations without needing another folder to deploy.
