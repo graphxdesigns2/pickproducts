@@ -24,6 +24,7 @@ export type KeywordImportPageResult = {
   created: number;
   updated: number;
   failed: number;
+  filtered: number;
   totalRecords: number | null;
   totalPages: number | null;
   hasMore: boolean;
@@ -42,6 +43,7 @@ export type KeywordImportResult = {
   created: number;
   updated: number;
   failed: number;
+  filtered: number;
   categories: Partial<Record<StorefrontCategory, number>>;
   errors: CjUpsertError[];
   elapsedMs: number;
@@ -108,6 +110,38 @@ type CjKeywordPage = {
   totalRecords: number | null;
   totalPages: number | null;
 };
+
+/**
+ * CJ's keyword search is fuzzy: "false eyelashes" also returns false nails,
+ * hair extensions, and anything with "lash" inside another word. When the
+ * query is about lashes, drop results that clearly belong elsewhere so the
+ * Beauty & Health shelf stays on topic.
+ */
+const LASH_QUERY = /\b(?:lash(?:es)?|eyelash(?:es)?|mascara|eyeliner)\b/i;
+
+const NON_LASH_TITLE_PATTERNS: RegExp[] = [
+  // Nail art, press-ons, manicure.
+  /\bnails?\b|\bnail\s*art\b|manicure|pedicure|press[-\s]?on\s*nails?/i,
+  // Wigs, braids, bundles, bangs.
+  /\bwigs?\b|hair\s*extension|hair\s*bundle|crochet|\bbraids?\b|hairpiece|\bbangs?\b|hair\s*weave/i,
+  // "flashlight" contains "lash".
+  /flashlight|\btorch\b|work\s*light|laser\s*pointer/i,
+  // Other false matches seen in practice.
+  /jumpsuit|shoulder\s*(?:hand\s*)?(?:strap|carrier)/i,
+];
+
+/** True when a search result belongs with the keyword that found it. */
+export function isRelevantToKeyword(query: string, item: any): boolean {
+  if (!LASH_QUERY.test(query)) return true;
+
+  const title = String(
+    item?.nameEn || item?.productNameEn || item?.productName || item?.name || ""
+  );
+  // No title to judge: keep it rather than drop a product blindly.
+  if (!title) return true;
+
+  return !NON_LASH_TITLE_PATTERNS.some((pattern) => pattern.test(title));
+}
 
 async function fetchCjKeywordPage(
   accessToken: string,
@@ -197,7 +231,12 @@ export async function importCjKeywordPage(
         : products.length >= pageSize;
 
   const categoryCache = categories ?? (await ensureCategoryCache(payload));
-  const upsert = await upsertCjProducts(payload, products, categoryCache);
+
+  // Keep off-topic fuzzy matches out of the catalogue.
+  const relevant = products.filter((item) => isRelevantToKeyword(query, item));
+  const filtered = products.length - relevant.length;
+
+  const upsert = await upsertCjProducts(payload, relevant, categoryCache);
 
   return {
     query,
@@ -206,6 +245,7 @@ export async function importCjKeywordPage(
     created: upsert.created,
     updated: upsert.updated,
     failed: upsert.failed,
+    filtered,
     totalRecords,
     totalPages,
     hasMore,
@@ -258,6 +298,7 @@ export async function importCjKeyword(
     created: 0,
     updated: 0,
     failed: 0,
+    filtered: 0,
     categories: {},
     errors: [],
     elapsedMs: 0,
@@ -295,6 +336,7 @@ export async function importCjKeyword(
     summary.created += result.created;
     summary.updated += result.updated;
     summary.failed += result.failed;
+    summary.filtered += result.filtered;
     for (const [name, count] of Object.entries(result.categories)) {
       const key = name as StorefrontCategory;
       summary.categories[key] = (summary.categories[key] || 0) + count;
