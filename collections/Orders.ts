@@ -117,7 +117,11 @@ export const Orders: CollectionConfig = {
           name: 'product',
           type: 'relationship',
           relationTo: 'products',
-          required: true,
+          // Not required: the relation is ON DELETE set null, and Postgres
+          // refuses to null a NOT NULL column, so a required field would make
+          // every ordered product undeletable. The line keeps its own name,
+          // price and CJ id, so the order stays complete without the product.
+          required: false,
         },
         { name: 'name', type: 'text', required: true },
         {

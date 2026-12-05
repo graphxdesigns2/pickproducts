@@ -99,7 +99,7 @@ const STATEMENTS = [
      "_order" integer NOT NULL,
      "_parent_id" integer NOT NULL,
      "id" varchar PRIMARY KEY NOT NULL,
-     "product_id" integer NOT NULL,
+     "product_id" integer,
      "name" varchar NOT NULL,
      "size" varchar,
      "price" numeric NOT NULL,
@@ -128,6 +128,20 @@ const STATEMENTS = [
        FOREIGN KEY ("_parent_id") REFERENCES "orders"("id")
        ON DELETE cascade ON UPDATE no action;
    EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  // The product relation is ON DELETE set null, so the column has to accept
+  // null. Earlier DDL created it NOT NULL, which made every product that was
+  // ever ordered impossible to delete (`null value in column "product_id"`).
+  `DO $$ BEGIN
+     IF EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'orders_items'
+         AND column_name = 'product_id'
+         AND is_nullable = 'NO'
+     ) THEN
+       ALTER TABLE "orders_items" ALTER COLUMN "product_id" DROP NOT NULL;
+     END IF;
+   END $$`,
   `DO $$ BEGIN
      ALTER TABLE "orders_items"
        ADD CONSTRAINT "orders_items_product_id_products_id_fk"
@@ -166,6 +180,39 @@ async function columnType(
 /** Array row ids must hold Payload's ObjectId hex strings. */
 function idColumnIsText(dataType: string | null): boolean {
   return dataType === "character varying" || dataType === "text";
+}
+
+/** `is_nullable` ("YES"/"NO") of a column, or null when it does not exist. */
+async function columnNullable(
+  payload: any,
+  table: string,
+  column: string
+): Promise<string | null> {
+  const result = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT is_nullable FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = '${table}' AND column_name = '${column}'`,
+  });
+  const row = result?.rows?.[0] as { is_nullable?: string } | undefined;
+  return row?.is_nullable ?? null;
+}
+
+/**
+ * Drop NOT NULL from `orders_items.product_id` when an older schema still has
+ * it. The foreign key is ON DELETE set null, so Postgres rejects deleting a
+ * product that appears in any order. Returns true when a change was made.
+ */
+async function relaxOrderItemProduct(payload: any): Promise<boolean> {
+  if ((await columnNullable(payload, "orders_items", "product_id")) !== "NO") {
+    return false;
+  }
+
+  await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `ALTER TABLE "orders_items" ALTER COLUMN "product_id" DROP NOT NULL`,
+  });
+  payload.logger.info("Dropped NOT NULL from orders_items.product_id.");
+  return true;
 }
 
 /**
@@ -273,6 +320,18 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
     );
   }
 
+  // An order line's product is ON DELETE set null, so the column must accept
+  // null. Older schemas made it NOT NULL, which is why deleting an ordered
+  // product failed. Repair it here so one call finishes the job.
+  let relaxedProductColumn = false;
+  try {
+    relaxedProductColumn = await relaxOrderItemProduct(payload);
+  } catch (error: any) {
+    payload.logger.error(
+      `Cleanup: could not drop NOT NULL from orders_items.product_id: ${error?.message || error}`
+    );
+  }
+
   for (const product of found) {
     try {
       await payload.delete({
@@ -314,6 +373,7 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
     failed,
     missing,
     excludedPids: pids,
+    relaxedProductColumn,
   });
 }
 
@@ -452,10 +512,14 @@ export async function GET(request: Request) {
   let ordersExists: boolean;
   let itemsExists: boolean;
   let itemIdType: string | null;
+  let itemProductNullable: string | null;
   try {
     ordersExists = await tableExists(payload, "orders");
     itemsExists = await tableExists(payload, "orders_items");
     itemIdType = itemsExists ? await columnType(payload, "orders_items", "id") : null;
+    itemProductNullable = itemsExists
+      ? await columnNullable(payload, "orders_items", "product_id")
+      : null;
   } catch (error: any) {
     payload.logger.error(`Schema check failed: ${error?.message || error}`);
     return NextResponse.json(
@@ -468,13 +532,15 @@ export async function GET(request: Request) {
   }
 
   const needsIdRepair = itemsExists && !idColumnIsText(itemIdType);
+  const needsProductRepair = itemsExists && itemProductNullable === "NO";
 
-  if (ordersExists && itemsExists && !needsIdRepair) {
+  if (ordersExists && itemsExists && !needsIdRepair && !needsProductRepair) {
     return NextResponse.json({
       success: true,
       applied: false,
       message: "Schema is already up to date.",
       ordersItemsIdType: itemIdType,
+      ordersItemsProductNullable: itemProductNullable,
       statements: [],
     });
   }
@@ -487,10 +553,14 @@ export async function GET(request: Request) {
         `Dry run: "orders" ${ordersExists ? "exists" : "is missing"}, ` +
         `"orders_items" ${itemsExists ? "exists" : "is missing"}` +
         (needsIdRepair
-          ? `, and its "id" column is ${itemIdType} instead of varchar (orders would fail to save).`
-          : ".") +
-        " Nothing was executed.",
+          ? `, its "id" column is ${itemIdType} instead of varchar (orders would fail to save)`
+          : "") +
+        (needsProductRepair
+          ? `, and "product_id" is NOT NULL (an ordered product cannot be deleted)`
+          : "") +
+        ". Nothing was executed.",
       ordersItemsIdType: itemIdType,
+      ordersItemsProductNullable: itemProductNullable,
       statements: STATEMENTS,
     });
   }
@@ -523,22 +593,29 @@ export async function GET(request: Request) {
 
   // Prove the tables are usable rather than trusting the DDL.
   const verifiedIdType = await columnType(payload, "orders_items", "id");
+  const verifiedProductNullable = await columnNullable(
+    payload,
+    "orders_items",
+    "product_id"
+  );
   const ok =
     (await tableExists(payload, "orders")) &&
     (await tableExists(payload, "orders_items")) &&
-    idColumnIsText(verifiedIdType);
+    idColumnIsText(verifiedIdType) &&
+    verifiedProductNullable === "YES";
 
   payload.logger.info(
-    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}).`
+    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}, items.product_id nullable: ${verifiedProductNullable}).`
   );
 
   return NextResponse.json({
     success: ok,
     applied: true,
     ordersItemsIdType: verifiedIdType,
+    ordersItemsProductNullable: verifiedProductNullable,
     message: ok
       ? "Orders tables are ready. Checkout can now record orders."
-      : `Statements ran but "orders_items"."id" is ${verifiedIdType}; orders will still fail. Check the server logs.`,
+      : `Statements ran but "orders_items"."id" is ${verifiedIdType} and "product_id" is nullable=${verifiedProductNullable}; orders or product deletes may still fail. Check the server logs.`,
     executed,
   });
 }
