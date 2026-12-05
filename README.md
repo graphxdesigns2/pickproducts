@@ -107,7 +107,14 @@ attempt is stored in the **Orders** collection.
    `paid`, stores the PayPal capture id, the captured amount and the payer's
    address/email. A capture whose amount differs from the stored total is kept
    but flagged with `payment.amountMismatch`.
-3. Both routes are idempotent: retries reuse the same `PayPal-Request-Id`, and
+3. The PayPal order is created with `shipping_preference: GET_FROM_FILE`, so the
+   PayPal window collects the delivery address and returns it on
+   `purchase_units[].shipping`. Only the payer's name and country come back
+   without it — not enough to ship — so the capture reads the shipping address
+   first and falls back to the payer's. A typed-in address (`shippingAddress` in
+   the create-order body) is stored with the pending order and never overwritten
+   by a sparser one from PayPal.
+4. Both routes are idempotent: retries reuse the same `PayPal-Request-Id`, and
    an order that is already paid is reported from the database instead of being
    captured twice.
 

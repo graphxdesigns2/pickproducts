@@ -17,6 +17,35 @@ function readProvider(body) {
   return PROVIDERS.has(value) ? value : "paypal";
 }
 
+/** Trim and cap a value the browser sent, so nothing absurd reaches the DB. */
+function clean(value, max = 200) {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().slice(0, max);
+  return trimmed || undefined;
+}
+
+/**
+ * Address typed into our own checkout form, when there is one. PayPal's
+ * GET_FROM_FILE address is used when the form is empty (see
+ * `application_context` below).
+ */
+function readShippingAddress(input) {
+  if (!input || typeof input !== "object") return undefined;
+
+  const address = {
+    name: clean(input.name),
+    line1: clean(input.line1),
+    line2: clean(input.line2),
+    city: clean(input.city),
+    state: clean(input.state, 100),
+    postalCode: clean(input.postalCode, 20),
+    countryCode: clean(input.countryCode, 2)?.toUpperCase(),
+  };
+
+  // A street line and a city are the minimum for a usable delivery address.
+  return address.line1 && address.city ? address : undefined;
+}
+
 export async function POST(request) {
   let payloadCms = null;
   let order = null;
@@ -50,7 +79,8 @@ export async function POST(request) {
       cart,
       provider: readProvider(body),
       customerId,
-      email: customerEmail,
+      email: customerEmail || clean(body?.email, 254),
+      shippingAddress: readShippingAddress(body?.shippingAddress),
     });
 
     const accessToken = await getAccessToken();
@@ -65,6 +95,14 @@ export async function POST(request) {
       },
       body: JSON.stringify({
         intent: "CAPTURE",
+        // GET_FROM_FILE makes PayPal use the payer's address on file and echo it
+        // back on the order. Without it the capture only carries the payer's
+        // name and country, which is not enough to ship anything.
+        application_context: {
+          brand_name: "PickMyProducts",
+          shipping_preference: "GET_FROM_FILE",
+          user_action: "PAY_NOW",
+        },
         purchase_units: [
           {
             // Echoed back on capture so the order can be found even if the

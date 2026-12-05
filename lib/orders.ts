@@ -192,11 +192,13 @@ export async function createPendingOrder(
     provider = "paypal",
     customerId,
     email,
+    shippingAddress,
   }: {
     cart: ResolvedCart;
     provider?: string;
     customerId?: string | number | null;
     email?: string | null;
+    shippingAddress?: PayerDetails["address"] | null;
   }
 ): Promise<any> {
   return payload.create({
@@ -222,6 +224,7 @@ export async function createPendingOrder(
         cjSku: line.cjSku || undefined,
       })),
       payment: { provider },
+      shippingAddress: shippingAddress || undefined,
       fulfillment: { status: "unfulfilled" },
     } as any,
   });
@@ -312,8 +315,20 @@ export async function markOrderPaid(
     );
   }
 
-  const shipping = order.shippingAddress || {};
-  const hasAddress = Boolean(shipping.line1 || shipping.city);
+  // Keep whatever the checkout already stored and fill only the gaps from
+  // PayPal. Overwriting wholesale would blank a typed-in address.
+  const stored = order.shippingAddress || {};
+  const captured = capture.payer.address || {};
+  const shippingAddress = {
+    name: stored.name || capture.payer.name || captured.name,
+    line1: stored.line1 || captured.line1,
+    line2: stored.line2 || captured.line2,
+    city: stored.city || captured.city,
+    state: stored.state || captured.state,
+    postalCode: stored.postalCode || captured.postalCode,
+    countryCode: stored.countryCode || captured.countryCode,
+  };
+  const hasAddress = Boolean(shippingAddress.line1 || shippingAddress.city);
 
   return payload.update({
     collection: "orders" as any,
@@ -330,19 +345,7 @@ export async function markOrderPaid(
         lastError: null,
         amountMismatch: mismatch,
       },
-      ...(hasAddress
-        ? {}
-        : {
-            shippingAddress: {
-              name: capture.payer.name || capture.payer.address?.name,
-              line1: capture.payer.address?.line1,
-              line2: capture.payer.address?.line2,
-              city: capture.payer.address?.city,
-              state: capture.payer.address?.state,
-              postalCode: capture.payer.address?.postalCode,
-              countryCode: capture.payer.address?.countryCode,
-            },
-          }),
+      ...(hasAddress ? { shippingAddress } : {}),
     } as any,
   });
 }
@@ -362,9 +365,14 @@ export function readPaypalCapture(captureData: any): {
   const parsedAmount = Number(amountValue);
 
   const payer = captureData?.payer || {};
-  const payerName = [payer.name?.given_name, payer.name?.surname]
-    .filter(Boolean)
-    .join(" ");
+  // With shipping_preference GET_FROM_FILE PayPal returns the delivery address
+  // on the purchase unit. The payer object only carries a country.
+  const shipping = unit?.shipping || {};
+  const address = shipping.address || payer.address;
+  const payerName =
+    shipping.name?.full_name ||
+    [payer.name?.given_name, payer.name?.surname].filter(Boolean).join(" ") ||
+    undefined;
 
   return {
     captureId: String(capture?.id || ""),
@@ -373,15 +381,15 @@ export function readPaypalCapture(captureData: any): {
     customId: unit?.custom_id ? String(unit.custom_id) : null,
     payer: {
       email: payer.email_address || undefined,
-      name: payerName || undefined,
-      address: payer.address
+      name: payerName,
+      address: address
         ? {
-            line1: payer.address.address_line_1,
-            line2: payer.address.address_line_2,
-            city: payer.address.admin_area_2,
-            state: payer.address.admin_area_1,
-            postalCode: payer.address.postal_code,
-            countryCode: payer.address.country_code,
+            line1: address.address_line_1,
+            line2: address.address_line_2,
+            city: address.admin_area_2,
+            state: address.admin_area_1,
+            postalCode: address.postal_code,
+            countryCode: address.country_code,
           }
         : undefined,
     },
