@@ -8,6 +8,37 @@ const GOOGLE_PAY_ENV =
   process.env.NEXT_PUBLIC_PAYPAL_ENV === "live" ? "PRODUCTION" : "TEST";
 
 /**
+ * Countries the Google Pay shipping sheet accepts. Trim this to the markets
+ * you actually deliver to — the buyer cannot enter an address outside it.
+ */
+const SHIPPING_COUNTRIES = [
+  "US",
+  "CA",
+  "GB",
+  "AU",
+  "IE",
+  "NZ",
+  "FR",
+  "DE",
+  "ES",
+  "IT",
+  "NL",
+  "BE",
+  "AT",
+  "CH",
+  "SE",
+  "NO",
+  "DK",
+  "FI",
+  "PT",
+  "PL",
+  "JP",
+  "KR",
+  "SG",
+  "MX",
+];
+
+/**
  * Renders Google's own native "Buy with G Pay" button and drives the
  * PayPal <-> Google Pay confirmation flow directly, per PayPal's
  * documented Google Pay integration:
@@ -16,8 +47,8 @@ const GOOGLE_PAY_ENV =
  * Props:
  * - total: string/number, the cart total to display in Google's sheet
  *   (the actual charge amount is still decided server-side in createOrder)
- * - createOrder: async () => orderId   (reuse the one already in CheckoutModal)
- * - captureOrder: async (orderId) => void  (reuse the one already in CheckoutModal)
+ * - createOrder: async ({ shippingAddress, email }) => orderId
+ * - captureOrder: async ({ orderID }) => void
  * - onError: (err) => void
  */
 export default function GooglePayButton({ total, createOrder, captureOrder, onError }) {
@@ -44,7 +75,11 @@ export default function GooglePayButton({ total, createOrder, captureOrder, onEr
           environment: GOOGLE_PAY_ENV,
           paymentDataCallbacks: {
             onPaymentAuthorized: (paymentData) =>
-              handlePaymentAuthorized(paymentData, { createOrder, captureOrder, onError }),
+              handlePaymentAuthorized(paymentData, {
+                createOrder,
+                captureOrder,
+                onError,
+              }),
           },
         });
 
@@ -65,6 +100,7 @@ export default function GooglePayButton({ total, createOrder, captureOrder, onEr
           onClick: () =>
             onGooglePayClick(paymentsClient, googlePayConfig, total),
           buttonType: "buy",
+          buttonColor: "black",
           buttonSizeMode: "fill",
         });
 
@@ -119,6 +155,15 @@ async function onGooglePayClick(paymentsClient, googlePayConfig, total) {
       totalPrice: String(total),
     },
     callbackIntents: ["PAYMENT_AUTHORIZATION"],
+    // A physical order is useless without somewhere to ship it, so Google's
+    // sheet asks for the address and contact details up front. They are then
+    // stored on our own order by createOrder.
+    shippingAddressRequired: true,
+    shippingAddressParameters: {
+      allowedCountryCodes: SHIPPING_COUNTRIES,
+      phoneNumberRequired: true,
+      emailRequired: true,
+    },
   };
 
   // loadPaymentData triggers Google's payment sheet; the actual order
@@ -127,11 +172,38 @@ async function onGooglePayClick(paymentsClient, googlePayConfig, total) {
   await paymentsClient.loadPaymentData(paymentDataRequest);
 }
 
+/** Google's address shape -> the shape /api/paypal/create-order accepts. */
+function mapGoogleAddress(address) {
+  if (!address) return undefined;
+
+  const line2 = [address.address2, address.address3].filter(Boolean).join(", ");
+  const mapped = {
+    name: address.name,
+    line1: address.address1,
+    line2: line2 || undefined,
+    city: address.locality,
+    state: address.administrativeArea,
+    postalCode: address.postalCode,
+    countryCode: address.countryCode,
+  };
+
+  return mapped.line1 && mapped.city ? mapped : undefined;
+}
+
 async function handlePaymentAuthorized(paymentData, { createOrder, captureOrder, onError }) {
   try {
-    const orderId = await createOrder();
+    const info = paymentData?.paymentMethodData?.info || {};
+    const shippingAddress = mapGoogleAddress(
+      paymentData?.shippingAddress || info.shippingAddress
+    );
+    const email = paymentData?.email || info.email || undefined;
 
-    const confirmResponse = await window.paypal.Googlepay().confirmOrder({
+    // createOrder writes our pending order with the address before PayPal is
+    // called, so a failed capture still leaves something to fulfil from.
+    const orderId = await createOrder({ shippingAddress, email });
+
+    const googlepay = window.paypal.Googlepay();
+    const confirmResponse = await googlepay.confirmOrder({
       orderId,
       paymentMethodData: paymentData.paymentMethodData,
     });
@@ -142,8 +214,9 @@ async function handlePaymentAuthorized(paymentData, { createOrder, captureOrder,
     }
 
     if (confirmResponse.status === "PAYER_ACTION_REQUIRED") {
-      // 3DS or similar additional auth step required.
-      await window.paypal.initiatePayerAction?.({ orderId });
+      // 3-D Secure or similar challenge. The method lives on the Googlepay
+      // namespace; there is no paypal.initiatePayerAction.
+      await googlepay.initiatePayerAction({ orderId });
       await captureOrder({ orderID: orderId });
       return { transactionState: "SUCCESS" };
     }
@@ -154,7 +227,10 @@ async function handlePaymentAuthorized(paymentData, { createOrder, captureOrder,
     onError?.(err);
     return {
       transactionState: "ERROR",
-      error: { message: err.message || "Payment could not be completed." },
+      error: {
+        intent: "PAYMENT_AUTHORIZATION",
+        message: err?.message || "Payment could not be completed.",
+      },
     };
   }
 }

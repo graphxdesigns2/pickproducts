@@ -79,6 +79,16 @@ route, which is a dry run until `apply=1`:
 It accepts single ids, comma lists and ranges, and only touches the ids passed
 in; order history keeps its own copy of each line's name and price.
 
+Deleting is not enough on its own: the daily `/api/cj/sync` cron upserts every
+CJ product it walks, so a removed product would come back. The cleanup therefore
+records each deleted product's CJ id in Payload's key/value store
+(`cj-excluded-pids`) and `upsertCjProducts` skips those ids on every sync and
+import. Inspect or edit that list with:
+
+- `GET /api/ops/ensure-schema?excluded=1` — show the excluded CJ ids
+- `GET /api/ops/ensure-schema?restore=<pid>,<pid>` — allow those ids again
+  (the next sync/import can then re-create them)
+
 The sync also imports CJ's description and category data in the same request.
 Products that already existed before descriptions were imported can be filled
 in with the resumable detail backfill:
@@ -176,6 +186,15 @@ creates the column as varchar, and repairs a table where an earlier run made it
 integer; its response reports `ordersItemsIdType` so the type can be checked.
 The same rule applies to any future array table (`products_sizes`).
 
+The same route also makes `orders_items.product_id` nullable. That column is a
+relation to `products` with `ON DELETE set null`, but the first version of the
+DDL declared it `NOT NULL`, so Postgres refused to delete any product that
+appeared in an order (`null value in column "product_id"`). The relation is
+`required: false` in `collections/Orders.ts` for the same reason: an order line
+keeps its own name, price and CJ id, so it stays complete after the product is
+gone. `?dryRun=1` and the response report `ordersItemsProductNullable`, and the
+cleanup endpoint repairs the column before deleting so one call is enough.
+
 Both are stop-gaps. The repeatable fix is a migration: `payload migrate:create`
 to generate it, commit the file, then `payload migrate` against production.
 
@@ -201,3 +220,31 @@ in `ensure-schema`), the flag can be dropped to get the warning back.
 `live`. Set `PAYPAL_ENV`, `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`,
 `NEXT_PUBLIC_PAYPAL_ENV` and `NEXT_PUBLIC_PAYPAL_CLIENT_ID` to their live
 values, otherwise checkout still charges sandbox accounts.
+
+### Google Pay and Apple Pay
+
+Both wallets run through PayPal, so no second processor or merchant account is
+needed. The components (`components/GooglePayButton.jsx`,
+`components/ApplePayButton.js`) are wired into `CheckoutModal`, and
+`PayPalProvider` loads the `googlepay,applepay` SDK components.
+
+What still has to happen on the accounts:
+
+- **PayPal**: Google Pay and Apple Pay are add-on payment methods (APMs). They
+  must be enabled on the live business account — usually self-serve under
+  Account Settings → Payment methods, otherwise ask PayPal support.
+- **Google**: production use of the Google Pay API needs the site approved and
+  the domain registered in the Google Pay & Wallet Console. Until then Google's
+  `isReadyToPay` returns false and the button shows "not available".
+- **Apple**: the domain must be verified through PayPal for merchant
+  validation. Apple Pay only runs in Safari on Apple hardware; Chrome and
+  Windows will always show "not available", which is expected.
+
+`GooglePayButton` reads `NEXT_PUBLIC_PAYPAL_ENV`: `live` selects Google's
+`PRODUCTION` environment, anything else stays in `TEST` to match the PayPal
+sandbox. The shipping sheet is asked for a delivery address, phone and email
+(`shippingAddressRequired`), restricted to `SHIPPING_COUNTRIES` in that file —
+trim the list to the markets you actually ship to. The address is sent to
+`/api/paypal/create-order` and stored on the pending order before PayPal is
+called, so an abandoned or failed capture still leaves something to fulfil
+from.

@@ -35,7 +35,14 @@ export default function CheckoutModal({ isOpen, onClose }) {
     );
   }
 
-  async function createOrder() {
+  /**
+   * Create the PayPal order.
+   *
+   * Express wallets (Google Pay, later Apple Pay) hand over the address the
+   * buyer chose in their sheet. It is sent along so the pending order is
+   * written with a deliverable address even if the capture never happens.
+   */
+  async function createOrder(options = {}) {
     try {
       const res = await fetch("/api/paypal/create-order", {
         method: "POST",
@@ -47,6 +54,8 @@ export default function CheckoutModal({ isOpen, onClose }) {
             qty: c.qty || c.quantity || 1,
             size: c.size || undefined,
           })),
+          shippingAddress: options?.shippingAddress || undefined,
+          email: options?.email || undefined,
         }),
       });
 
@@ -162,7 +171,7 @@ export default function CheckoutModal({ isOpen, onClose }) {
                 key={selectedPayment}
                 fundingSource={FUNDING.PAYPAL}
                 style={PAYPAL_STYLE}
-                createOrder={createOrder}
+                createOrder={() => createOrder()}
                 onApprove={(data) => captureOrder(data).catch(() => {})}
                 onError={onError}
               />
