@@ -66,6 +66,19 @@ cursor. Imported products are upserted by CJ product id, priced with the same
 arrive with `trending`/`carousel` off; tick those in the admin if they should
 appear on the homepage.
 
+CJ's keyword search is fuzzy: "false eyelashes" also returns false nails, hair
+extensions and wigs, and "lash" matches "flashlight". When the keyword is about
+lashes, `lib/cjImport.ts` drops results whose titles clearly belong elsewhere
+(`isRelevantToKeyword`), and the response reports how many were `filtered`.
+Rows imported before that filter existed can be removed with the admin-only ops
+route, which is a dry run until `apply=1`:
+
+- `GET /api/ops/ensure-schema?cleanup=3575-3597` — list what would be deleted
+- `GET /api/ops/ensure-schema?cleanup=3575-3597&apply=1` — delete those ids
+
+It accepts single ids, comma lists and ranges, and only touches the ids passed
+in; order history keeps its own copy of each line's name and price.
+
 The sync also imports CJ's description and category data in the same request.
 Products that already existed before descriptions were imported can be filled
 in with the resumable detail backfill:

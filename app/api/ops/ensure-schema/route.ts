@@ -7,41 +7,180 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * Delete a specific list of products, for cleaning up keyword-import noise.
+ * DDL for the `orders` collection, in Payload's Postgres naming scheme.
  *
- * CJ's keyword search is fuzzy, so an import can bring in products that have
- * nothing to do with the keyword ("flashlight" matches "lash", "false
- * eyelashes" returns false nails and hair extensions). The importer now filters
- * those out, but rows imported before the filter have to be removed.
+ * Payload only pushes schema changes when NODE_ENV is not `production`
+ * (@payloadcms/db-postgres/dist/connect.js), so on Vercel a new collection has
+ * no tables and every checkout fails on `insert into "orders"`.
  *
- * This route only deletes the ids it is given — it never guesses. It is a dry
- * run unless `apply=1` is passed, so the first call always lists what would go.
+ * The statements are spelled out instead of running Payload's own push because
+ * drizzle-kit cannot be shipped: it is excluded from the deployed function and
+ * a bare `drizzle-kit/api` import is rewritten by Turbopack into a hashed
+ * external id that does not resolve ("Cannot find module
+ * 'drizzle-kit-<hash>/api'"). This route only needs the `pg` connection Payload
+ * already has.
  *
- *   GET /api/ops/cleanup-products?ids=3596,3597            (report only)
- *   GET /api/ops/cleanup-products?ids=3575-3597&apply=1    (delete a range)
- *
- * Admin session required. Order history is unaffected: order lines keep their
- * own name, price and CJ ids, and the product reference is set to null by the
- * foreign key.
+ * Everything is idempotent, so a partial run can be retried. Table, column and
+ * enum names match what Payload generates for collections/Orders.ts, which is
+ * why a later `payload migrate:create` sees no drift.
  */
+const STATEMENTS = [
+  // --- enums ---------------------------------------------------------------
+  `DO $$ BEGIN
+     CREATE TYPE "enum_orders_status" AS ENUM ('pending', 'paid', 'refunded', 'cancelled');
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `DO $$ BEGIN
+     CREATE TYPE "enum_orders_payment_provider" AS ENUM ('paypal', 'googlepay', 'applepay');
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `DO $$ BEGIN
+     CREATE TYPE "enum_orders_fulfillment_status" AS ENUM ('unfulfilled', 'submitted', 'shipped', 'delivered');
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
 
-const MAX_IDS = 100;
+  // --- orders --------------------------------------------------------------
+  `CREATE TABLE IF NOT EXISTS "orders" (
+     "id" serial PRIMARY KEY NOT NULL,
+     "order_number" varchar NOT NULL,
+     "status" "enum_orders_status" DEFAULT 'pending' NOT NULL,
+     "email" varchar,
+     "customer_id" integer,
+     "subtotal" numeric NOT NULL,
+     "shipping_cost" numeric NOT NULL,
+     "tax" numeric NOT NULL,
+     "total" numeric NOT NULL,
+     "currency" varchar DEFAULT 'USD' NOT NULL,
+     "payment_provider" "enum_orders_payment_provider" DEFAULT 'paypal',
+     "payment_paypal_order_id" varchar,
+     "payment_paypal_capture_id" varchar,
+     "payment_captured_amount" numeric,
+     "payment_amount_mismatch" boolean DEFAULT false,
+     "payment_paid_at" timestamp(3) with time zone,
+     "payment_last_error" varchar,
+     "shipping_address_name" varchar,
+     "shipping_address_line1" varchar,
+     "shipping_address_line2" varchar,
+     "shipping_address_city" varchar,
+     "shipping_address_state" varchar,
+     "shipping_address_postal_code" varchar,
+     "shipping_address_country_code" varchar,
+     "fulfillment_status" "enum_orders_fulfillment_status" DEFAULT 'unfulfilled',
+     "fulfillment_cj_order_id" varchar,
+     "fulfillment_tracking_number" varchar,
+     "fulfillment_tracking_url" varchar,
+     "fulfillment_shipped_at" timestamp(3) with time zone,
+     "notes" varchar,
+     "updated_at" timestamp(3) with time zone DEFAULT now() NOT NULL,
+     "created_at" timestamp(3) with time zone DEFAULT now() NOT NULL
+   )`,
+  `DO $$ BEGIN
+     ALTER TABLE "orders"
+       ADD CONSTRAINT "orders_customer_id_customers_id_fk"
+       FOREIGN KEY ("customer_id") REFERENCES "customers"("id")
+       ON DELETE set null ON UPDATE no action;
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "orders_order_number_idx" ON "orders" USING btree ("order_number")`,
+  `CREATE INDEX IF NOT EXISTS "orders_status_idx" ON "orders" USING btree ("status")`,
+  `CREATE INDEX IF NOT EXISTS "orders_customer_id_idx" ON "orders" USING btree ("customer_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_payment_payment_paypal_order_id_idx" ON "orders" USING btree ("payment_paypal_order_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_payment_payment_paypal_capture_id_idx" ON "orders" USING btree ("payment_paypal_capture_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_updated_at_idx" ON "orders" USING btree ("updated_at")`,
+  `CREATE INDEX IF NOT EXISTS "orders_created_at_idx" ON "orders" USING btree ("created_at")`,
 
-function parseIds(request: Request): number[] | null {
-  const raw = new URL(request.url).searchParams.get("ids") || "";
+  // --- orders_items (the items array) --------------------------------------
+  // `id` is a varchar, not a serial: Payload stores each array row's id as a
+  // 24-char hex string (baseIDField's ObjectId), and inserts it explicitly.
+  // With a serial column every order fails with
+  // `invalid input syntax for type integer: "6b0fd5..."`.
+  `CREATE TABLE IF NOT EXISTS "orders_items" (
+     "_order" integer NOT NULL,
+     "_parent_id" integer NOT NULL,
+     "id" varchar PRIMARY KEY NOT NULL,
+     "product_id" integer NOT NULL,
+     "name" varchar NOT NULL,
+     "size" varchar,
+     "price" numeric NOT NULL,
+     "qty" numeric NOT NULL,
+     "line_total" numeric NOT NULL,
+     "cj_pid" varchar,
+     "cj_sku" varchar
+   )`,
+  // Repair a table created by the earlier (wrong) DDL.
+  `DO $$ BEGIN
+     IF EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'orders_items'
+         AND column_name = 'id'
+         AND data_type NOT IN ('character varying', 'text')
+     ) THEN
+       ALTER TABLE "orders_items" ALTER COLUMN "id" DROP DEFAULT;
+       ALTER TABLE "orders_items" ALTER COLUMN "id" TYPE varchar USING "id"::varchar;
+       DROP SEQUENCE IF EXISTS "orders_items_id_seq" CASCADE;
+     END IF;
+   END $$`,
+  `DO $$ BEGIN
+     ALTER TABLE "orders_items"
+       ADD CONSTRAINT "orders_items_parent_id_fk"
+       FOREIGN KEY ("_parent_id") REFERENCES "orders"("id")
+       ON DELETE cascade ON UPDATE no action;
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `DO $$ BEGIN
+     ALTER TABLE "orders_items"
+       ADD CONSTRAINT "orders_items_product_id_products_id_fk"
+       FOREIGN KEY ("product_id") REFERENCES "products"("id")
+       ON DELETE set null ON UPDATE no action;
+   EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `CREATE INDEX IF NOT EXISTS "orders_items_order_idx" ON "orders_items" USING btree ("_order")`,
+  `CREATE INDEX IF NOT EXISTS "orders_items_parent_id_idx" ON "orders_items" USING btree ("_parent_id")`,
+  `CREATE INDEX IF NOT EXISTS "orders_items_product_id_idx" ON "orders_items" USING btree ("product_id")`,
+];
+
+async function tableExists(payload: any, table: string): Promise<boolean> {
+  const result = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT to_regclass('public.${table}') AS reg`,
+  });
+  const row = result?.rows?.[0] as { reg?: string | null } | undefined;
+  return Boolean(row?.reg);
+}
+
+/** Postgres data_type of a column, or null when the column does not exist. */
+async function columnType(
+  payload: any,
+  table: string,
+  column: string
+): Promise<string | null> {
+  const result = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT data_type FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = '${table}' AND column_name = '${column}'`,
+  });
+  const row = result?.rows?.[0] as { data_type?: string } | undefined;
+  return row?.data_type ?? null;
+}
+
+/** Array row ids must hold Payload's ObjectId hex strings. */
+function idColumnIsText(dataType: string | null): boolean {
+  return dataType === "character varying" || dataType === "text";
+}
+
+/**
+ * Parse "3575-3597" or "3596,3597" into ids, or null when nothing usable was
+ * passed. Used by the keyword-import cleanup below.
+ */
+function parseIdList(raw: string | null): number[] | null {
+  if (!raw) return null;
+
   const ids: number[] = [];
-
   for (const part of raw.split(",")) {
     const token = part.trim();
     if (!token) continue;
 
-    // "3575-3597" covers a contiguous block; "3596" a single id.
     const range = token.match(/^(\d+)\s*-\s*(\d+)$/);
     if (range) {
       const from = Number(range[1]);
       const to = Number(range[2]);
       if (!Number.isInteger(from) || !Number.isInteger(to)) continue;
-      if (to < from || to - from > MAX_IDS) continue;
+      if (to < from || to - from > 100) continue;
       for (let id = from; id <= to; id++) ids.push(id);
       continue;
     }
@@ -51,37 +190,19 @@ function parseIds(request: Request): number[] | null {
   }
 
   if (ids.length === 0) return null;
-  return Array.from(new Set(ids)).slice(0, MAX_IDS);
+  return Array.from(new Set(ids)).slice(0, 100);
 }
 
-export async function GET(request: Request) {
-  const payload = await getPayload({ config });
-
-  const { user } = await payload.auth({ headers: request.headers });
-  if (!user || user.collection !== "users") {
-    const host = request.headers.get("host") || "this site";
-    return NextResponse.json(
-      {
-        error: "Admin authentication required.",
-        hint: `Log into https://${host}/admin in this browser, then open this URL again. A storefront login (https://${host}/login) is a customer session and does not count, and an admin login on the other domain is a different cookie.`,
-      },
-      { status: 401 }
-    );
-  }
-
-  const ids = parseIds(request);
-  if (!ids) {
-    return NextResponse.json(
-      {
-        error: "Pass the products to remove as ?ids=1,2,3 or a range ?ids=3575-3597.",
-        example: "/api/ops/cleanup-products?ids=3596,3597&apply=1",
-      },
-      { status: 400 }
-    );
-  }
-
-  const apply = new URL(request.url).searchParams.get("apply") === "1";
-
+/**
+ * Delete specific products, for removing keyword-import noise.
+ *
+ * CJ's search is fuzzy, so an import can bring in products unrelated to the
+ * keyword ("flashlight" matches "lash", "false eyelashes" returns false nails
+ * and hair extensions). The importer filters those out now; this removes rows
+ * imported before that. Only the ids passed in are touched, and nothing is
+ * deleted unless apply=1 is also present.
+ */
+async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
   const found: any[] = [];
   const missing: number[] = [];
 
@@ -98,7 +219,6 @@ export async function GET(request: Request) {
           id: doc.id,
           name: doc.name,
           price: doc.price,
-          category: (doc.cat as any)?.name ?? doc.cat ?? null,
           createdAt: doc.createdAt,
         });
       }
@@ -150,5 +270,139 @@ export async function GET(request: Request) {
     deleted,
     failed,
     missing,
+  });
+}
+
+/**
+ * One-shot schema fix for production, admin only.
+ *
+ * Open it while logged into /admin:
+ *   GET /api/ops/ensure-schema            create the orders tables
+ *   GET /api/ops/ensure-schema?dryRun=1   only report what would run
+ *
+ * It also removes keyword-import noise by explicit id:
+ *   GET /api/ops/ensure-schema?cleanup=3575-3597            (report only)
+ *   GET /api/ops/ensure-schema?cleanup=3575-3597&apply=1    (delete)
+ *
+ * It is idempotent and does nothing once the tables exist. Delete it once a real
+ * Payload migration is in place.
+ */
+export async function GET(request: Request) {
+  const payload = await getPayload({ config });
+
+  const { user } = await payload.auth({ headers: request.headers });
+  if (!user || user.collection !== "users") {
+    const host = request.headers.get("host") || "this site";
+    return NextResponse.json(
+      {
+        error: "Admin authentication required.",
+        hint: `Log into https://${host}/admin in this browser, then open this URL again. A storefront login (https://${host}/login) is a customer session and does not count, and an admin login on the other domain is a different cookie.`,
+      },
+      { status: 401 }
+    );
+  }
+
+  const params = new URL(request.url).searchParams;
+
+  // Import cleanup runs instead of the schema work, so one route covers both
+  // one-shot operations without needing another folder to deploy.
+  const cleanupIds = parseIdList(params.get("cleanup") || params.get("cleanupIds"));
+  if (cleanupIds) {
+    return cleanupProducts(payload, cleanupIds, params.get("apply") === "1");
+  }
+
+  const dryRun = params.get("dryRun") === "1";
+
+  let ordersExists: boolean;
+  let itemsExists: boolean;
+  let itemIdType: string | null;
+  try {
+    ordersExists = await tableExists(payload, "orders");
+    itemsExists = await tableExists(payload, "orders_items");
+    itemIdType = itemsExists ? await columnType(payload, "orders_items", "id") : null;
+  } catch (error: any) {
+    payload.logger.error(`Schema check failed: ${error?.message || error}`);
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Could not read the database schema. Check the server logs.",
+      },
+      { status: 500 }
+    );
+  }
+
+  const needsIdRepair = itemsExists && !idColumnIsText(itemIdType);
+
+  if (ordersExists && itemsExists && !needsIdRepair) {
+    return NextResponse.json({
+      success: true,
+      applied: false,
+      message: "Schema is already up to date.",
+      ordersItemsIdType: itemIdType,
+      statements: [],
+    });
+  }
+
+  if (dryRun) {
+    return NextResponse.json({
+      success: true,
+      applied: false,
+      message:
+        `Dry run: "orders" ${ordersExists ? "exists" : "is missing"}, ` +
+        `"orders_items" ${itemsExists ? "exists" : "is missing"}` +
+        (needsIdRepair
+          ? `, and its "id" column is ${itemIdType} instead of varchar (orders would fail to save).`
+          : ".") +
+        " Nothing was executed.",
+      ordersItemsIdType: itemIdType,
+      statements: STATEMENTS,
+    });
+  }
+
+  const executed: string[] = [];
+  for (const statement of STATEMENTS) {
+    try {
+      await payload.db.execute({
+        drizzle: payload.db.drizzle,
+        raw: statement,
+      });
+      executed.push(statement);
+    } catch (error: any) {
+      payload.logger.error(
+        `Schema statement failed (${error?.code || "no code"}): ${error?.message || error}`
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          applied: executed.length > 0,
+          error: `Statement ${executed.length + 1} of ${STATEMENTS.length} failed: ${
+            error?.message || "unknown error"
+          }`,
+          executed,
+        },
+        { status: 500 }
+      );
+    }
+  }
+
+  // Prove the tables are usable rather than trusting the DDL.
+  const verifiedIdType = await columnType(payload, "orders_items", "id");
+  const ok =
+    (await tableExists(payload, "orders")) &&
+    (await tableExists(payload, "orders_items")) &&
+    idColumnIsText(verifiedIdType);
+
+  payload.logger.info(
+    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}).`
+  );
+
+  return NextResponse.json({
+    success: ok,
+    applied: true,
+    ordersItemsIdType: verifiedIdType,
+    message: ok
+      ? "Orders tables are ready. Checkout can now record orders."
+      : `Statements ran but "orders_items"."id" is ${verifiedIdType}; orders will still fail. Check the server logs.`,
+    executed,
   });
 }
