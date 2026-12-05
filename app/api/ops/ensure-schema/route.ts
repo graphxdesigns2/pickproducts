@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { getPayload } from "payload";
 import config from "@payload-config";
+import {
+  addExcludedPids,
+  readExcludedPids,
+  removeExcludedPids,
+} from "@/lib/cjUpsert";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -219,6 +224,7 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
           id: doc.id,
           name: doc.name,
           price: doc.price,
+          cjPid: doc.cjPid ?? null,
           createdAt: doc.createdAt,
         });
       }
@@ -239,6 +245,26 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
 
   const deleted: any[] = [];
   const failed: Array<{ id: number; error: string }> = [];
+
+  // Record the CJ ids first. Without this the daily catalogue sync would
+  // simply create the products again on a later pass.
+  const pids = found.map((product) => String(product.cjPid || "")).filter(Boolean);
+  try {
+    await addExcludedPids(payload, pids);
+  } catch (error: any) {
+    payload.logger.error(
+      `Cleanup: could not record the exclusion list, nothing deleted: ${error?.message || error}`
+    );
+    return NextResponse.json(
+      {
+        success: false,
+        applied: false,
+        error:
+          "Could not save the exclusion list, so nothing was deleted (the sync would bring the products back). Check the server logs.",
+      },
+      { status: 500 }
+    );
+  }
 
   for (const product of found) {
     try {
@@ -265,11 +291,12 @@ async function cleanupProducts(payload: any, ids: number[], apply: boolean) {
     applied: true,
     message:
       failed.length === 0
-        ? `Deleted ${deleted.length} product(s).`
+        ? `Deleted ${deleted.length} product(s) and excluded ${pids.length} CJ id(s) from future syncs.`
         : `Deleted ${deleted.length} product(s); ${failed.length} failed. Check the server logs.`,
     deleted,
     failed,
     missing,
+    excludedPids: pids,
   });
 }
 
@@ -309,6 +336,28 @@ export async function GET(request: Request) {
   const cleanupIds = parseIdList(params.get("cleanup") || params.get("cleanupIds"));
   if (cleanupIds) {
     return cleanupProducts(payload, cleanupIds, params.get("apply") === "1");
+  }
+
+  // Inspect or edit the list of CJ ids the sync must never re-create.
+  if (params.get("excluded") === "1") {
+    return NextResponse.json({
+      success: true,
+      excludedPids: await readExcludedPids(payload),
+    });
+  }
+
+  const restore = params.get("restore");
+  if (restore) {
+    const pids = restore
+      .split(",")
+      .map((pid) => pid.trim())
+      .filter(Boolean);
+    const remaining = await removeExcludedPids(payload, pids);
+    return NextResponse.json({
+      success: true,
+      message: `Removed ${pids.length} CJ id(s) from the exclusion list; a later sync can import them again.`,
+      excludedPids: remaining,
+    });
   }
 
   const dryRun = params.get("dryRun") === "1";

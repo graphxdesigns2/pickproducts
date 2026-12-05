@@ -16,9 +16,53 @@ export type CjUpsertResult = {
   created: number;
   updated: number;
   failed: number;
+  skipped: number;
   categories: Partial<Record<StorefrontCategory, number>>;
   errors: CjUpsertError[];
 };
+
+/**
+ * CJ product ids that must never be imported again.
+ *
+ * Deleting a product is not enough: the daily full-catalogue sync upserts every
+ * CJ product it walks, so anything removed by hand comes back on a later pass.
+ * The cleanup route records deleted products here and the sync skips them.
+ */
+const EXCLUDED_PIDS_KEY = "cj-excluded-pids";
+
+export async function readExcludedPids(payload: Payload): Promise<string[]> {
+  try {
+    const stored = await payload.kv.get<string[]>(EXCLUDED_PIDS_KEY);
+    return Array.isArray(stored) ? stored.map(String) : [];
+  } catch (error) {
+    console.error("Could not read the CJ exclusion list:", error);
+    return [];
+  }
+}
+
+export async function addExcludedPids(
+  payload: Payload,
+  pids: string[]
+): Promise<string[]> {
+  const current = await readExcludedPids(payload);
+  const set = new Set(current);
+  for (const pid of pids) {
+    if (pid) set.add(String(pid));
+  }
+  const next = Array.from(set);
+  await payload.kv.set(EXCLUDED_PIDS_KEY, next);
+  return next;
+}
+
+export async function removeExcludedPids(
+  payload: Payload,
+  pids: string[]
+): Promise<string[]> {
+  const drop = new Set(pids.map(String));
+  const next = (await readExcludedPids(payload)).filter((pid) => !drop.has(pid));
+  await payload.kv.set(EXCLUDED_PIDS_KEY, next);
+  return next;
+}
 
 /** CJ returns prices like "12.34 USD" or "12.34--15.00". */
 function parsePrice(value: unknown): number {
@@ -73,9 +117,14 @@ export async function upsertCjProducts(
     created: 0,
     updated: 0,
     failed: 0,
+    skipped: 0,
     categories: {},
     errors: [],
   };
+
+  // Products removed from the store on purpose must not be re-created by a
+  // later sync pass.
+  const excluded = new Set(await readExcludedPids(payload));
 
   // Look up all existing products for this page in one query instead of one
   // query per product.
@@ -115,6 +164,11 @@ export async function upsertCjProducts(
     if (!cjPid) {
       result.failed++;
       result.errors.push({ pid: "unknown", error: "Missing CJ product id" });
+      continue;
+    }
+
+    if (excluded.has(cjPid)) {
+      result.skipped++;
       continue;
     }
 
