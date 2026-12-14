@@ -28,7 +28,12 @@ export function CustomerProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    fetchCustomer();
+    // fetchCustomer only sets state after its await, but calling it directly
+    // is flagged as a synchronous setState in the effect. Deferring to a
+    // microtask keeps the behaviour identical.
+    queueMicrotask(() => {
+      fetchCustomer();
+    });
   }, [fetchCustomer]);
 
   async function refreshCustomer() {

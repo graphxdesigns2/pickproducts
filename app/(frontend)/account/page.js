@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useCustomer } from '@/context/CustomerContext';
 
 export default function AccountOverviewPage() {
@@ -22,22 +22,25 @@ export default function AccountOverviewPage() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  // Sync state when customer data loads from Context
-  useEffect(() => {
-    if (customer) {
-      setFormData({
-        firstName: customer.firstName || customer.first_name || '',
-        lastName: customer.lastName || customer.last_name || '',
-        phone: customer.phone || '',
-        email: customer.email || '',
-        street: customer.address?.street || customer.address?.line1 || '',
-        city: customer.address?.city || '',
-        state: customer.address?.state || customer.address?.province || '',
-        postalCode: customer.address?.postalCode || customer.address?.postal_code || '',
-        country: customer.address?.country || 'Canada',
-      });
-    }
-  }, [customer]);
+  // Reset the form when a different customer object arrives (initial load,
+  // or refreshCustomer after saving). Adjusting state during render is the
+  // supported alternative to syncing it in an effect; user edits in between
+  // are untouched because the customer identity has not changed.
+  const [loadedCustomer, setLoadedCustomer] = useState(null);
+  if (customer && customer !== loadedCustomer) {
+    setLoadedCustomer(customer);
+    setFormData({
+      firstName: customer.firstName || customer.first_name || '',
+      lastName: customer.lastName || customer.last_name || '',
+      phone: customer.phone || '',
+      email: customer.email || '',
+      street: customer.address?.street || customer.address?.line1 || '',
+      city: customer.address?.city || '',
+      state: customer.address?.state || customer.address?.province || '',
+      postalCode: customer.address?.postalCode || customer.address?.postal_code || '',
+      country: customer.address?.country || 'Canada',
+    });
+  }
 
   if (!customer) return null;
 
