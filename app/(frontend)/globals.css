@@ -38,6 +38,10 @@ body{
   color:var(--text);
   -webkit-font-smoothing:antialiased;
 }
+/* The closed cart drawer sits off-screen (translateX(100%)) and would add a
+   page-wide horizontal scrollbar on phones. `clip` cuts it off without turning
+   body into a scroll container, so the sticky header keeps working. */
+html,body{overflow-x:clip;}
 h1,h2,h3,.display{
   font-family:'Outfit',sans-serif;
   font-weight:600;
@@ -890,6 +894,10 @@ nav.main-nav a:hover, nav.main-nav a:focus-visible{
   align-items: start;
 }
 
+.filter-toggle {
+  display: none;
+}
+
 @media (max-width: 860px) {
   .products-layout {
     grid-template-columns: 1fr;
@@ -1075,6 +1083,66 @@ nav.main-nav a:hover, nav.main-nav a:focus-visible{
 .products-loadmore-count {
   color: var(--pp-muted);
   font-size: 13px;
+}
+
+/* Mobile products page: keep this block after the base rules above so the
+   overrides win at equal specificity. Filters collapse behind a button; the
+   panel is no longer sticky, so product cards can never scroll over it. */
+@media (max-width: 860px) {
+  .products-page {
+    padding: 24px 16px 60px;
+  }
+
+  .products-page-header h1 {
+    font-size: 26px;
+  }
+
+  .products-layout {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+
+  .filter-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 12px 14px;
+    background: var(--surface-alt);
+    border: 1px solid var(--pp-border);
+    border-radius: 10px;
+    color: var(--pp-text);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .filter-panel {
+    position: static;
+    top: auto;
+    margin-top: 0;
+    padding: 16px;
+  }
+
+  .filter-panel:not(.open) {
+    display: none;
+  }
+
+  .filter-block {
+    margin-bottom: 18px;
+  }
+
+  .filter-block:last-of-type {
+    margin-bottom: 14px;
+  }
+
+  .products-toolbar {
+    margin-bottom: 14px;
+  }
+
+  .products-toolbar select {
+    width: 100%;
+  }
 }
 
 /* ===== Auth Page ===== */

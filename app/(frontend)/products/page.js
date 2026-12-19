@@ -47,6 +47,10 @@ function ProductsPageContent() {
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [productModalId, setProductModalId] = useState(null);
+  // Mobile only: the filter panel is collapsed behind a "Filters" button so the
+  // product grid is the first thing on screen. Ignored on desktop, where the
+  // panel is always visible.
+  const [filtersOpen, setFiltersOpen] = useState(false);
   // ... rest of your existing code continues unchanged here ...
 
   useEffect(() => {
@@ -210,6 +214,10 @@ function ProductsPageContent() {
   }
 
   const activeProduct = productModalId ? getProductById(productModalId) : null;
+  const activeFilterCount =
+    activeCategories.length +
+    (minPrice !== "" ? 1 : 0) +
+    (maxPrice !== "" ? 1 : 0);
 
   return (
     <>
@@ -227,7 +235,38 @@ function ProductsPageContent() {
         </div>
 
         <div className="products-layout">
-          <aside className="filter-panel">
+          <button
+            type="button"
+            className="filter-toggle"
+            aria-expanded={filtersOpen}
+            aria-controls="products-filters"
+            onClick={() => setFiltersOpen((open) => !open)}
+          >
+            <span>
+              Filters
+              {activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+            </span>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              aria-hidden="true"
+              style={{
+                transform: filtersOpen ? "rotate(180deg)" : "none",
+                transition: "transform .2s ease",
+              }}
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+
+          <aside
+            id="products-filters"
+            className={`filter-panel${filtersOpen ? " open" : ""}`}
+          >
             <div className="filter-block">
               <div className="filter-block-head">
                 <h3>Categories</h3>
