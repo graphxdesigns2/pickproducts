@@ -83,7 +83,7 @@ function buildProductData(
   const title =
     item.nameEn || item.productNameEn || item.productName || "CJ Product";
   const wholesaleCost = parsePrice(item.sellPrice ?? item.price);
-  const retailPrice = Number((wholesaleCost * 1.4).toFixed(2));
+  const retailPrice = Number((wholesaleCost * 1.75).toFixed(2));
   const finalPrice = retailPrice > 0 ? retailPrice : 19.99;
 
   const categoryName = resolveCategoryName(item);
