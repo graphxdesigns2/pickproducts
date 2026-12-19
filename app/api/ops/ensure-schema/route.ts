@@ -35,8 +35,11 @@ const STATEMENTS = [
      CREATE TYPE "enum_orders_status" AS ENUM ('pending', 'paid', 'refunded', 'cancelled');
    EXCEPTION WHEN duplicate_object THEN null; END $$`,
   `DO $$ BEGIN
-     CREATE TYPE "enum_orders_payment_provider" AS ENUM ('paypal', 'googlepay', 'applepay');
+     CREATE TYPE "enum_orders_payment_provider" AS ENUM ('paypal', 'googlepay', 'applepay', 'test');
    EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  // Databases created before test orders existed have the three original
+  // values only; add "test" without touching existing orders.
+  `ALTER TYPE "enum_orders_payment_provider" ADD VALUE IF NOT EXISTS 'test'`,
   `DO $$ BEGIN
      CREATE TYPE "enum_orders_fulfillment_status" AS ENUM ('unfulfilled', 'submitted', 'shipped', 'delivered');
    EXCEPTION WHEN duplicate_object THEN null; END $$`,
@@ -180,6 +183,23 @@ async function columnType(
 /** Array row ids must hold Payload's ObjectId hex strings. */
 function idColumnIsText(dataType: string | null): boolean {
   return dataType === "character varying" || dataType === "text";
+}
+
+/** Whether a Postgres enum type currently contains a label. */
+async function enumHasValue(
+  payload: any,
+  enumName: string,
+  value: string
+): Promise<boolean> {
+  const result = await payload.db.execute({
+    drizzle: payload.db.drizzle,
+    raw: `SELECT 1 AS ok
+          FROM pg_enum e
+          JOIN pg_type t ON t.oid = e.enumtypid
+          WHERE t.typname = '${enumName}' AND e.enumlabel = '${value}'
+          LIMIT 1`,
+  });
+  return Boolean(result?.rows?.[0]);
 }
 
 /** `is_nullable` ("YES"/"NO") of a column, or null when it does not exist. */
@@ -513,6 +533,7 @@ export async function GET(request: Request) {
   let itemsExists: boolean;
   let itemIdType: string | null;
   let itemProductNullable: string | null;
+  let testProviderExists = false;
   try {
     ordersExists = await tableExists(payload, "orders");
     itemsExists = await tableExists(payload, "orders_items");
@@ -520,6 +541,9 @@ export async function GET(request: Request) {
     itemProductNullable = itemsExists
       ? await columnNullable(payload, "orders_items", "product_id")
       : null;
+    testProviderExists = ordersExists
+      ? await enumHasValue(payload, "enum_orders_payment_provider", "test")
+      : false;
   } catch (error: any) {
     payload.logger.error(`Schema check failed: ${error?.message || error}`);
     return NextResponse.json(
@@ -533,14 +557,22 @@ export async function GET(request: Request) {
 
   const needsIdRepair = itemsExists && !idColumnIsText(itemIdType);
   const needsProductRepair = itemsExists && itemProductNullable === "NO";
+  const needsTestProvider = ordersExists && !testProviderExists;
 
-  if (ordersExists && itemsExists && !needsIdRepair && !needsProductRepair) {
+  if (
+    ordersExists &&
+    itemsExists &&
+    !needsIdRepair &&
+    !needsProductRepair &&
+    !needsTestProvider
+  ) {
     return NextResponse.json({
       success: true,
       applied: false,
       message: "Schema is already up to date.",
       ordersItemsIdType: itemIdType,
       ordersItemsProductNullable: itemProductNullable,
+      ordersPaymentProviderHasTest: testProviderExists,
       statements: [],
     });
   }
@@ -556,11 +588,15 @@ export async function GET(request: Request) {
           ? `, its "id" column is ${itemIdType} instead of varchar (orders would fail to save)`
           : "") +
         (needsProductRepair
-          ? `, and "product_id" is NOT NULL (an ordered product cannot be deleted)`
+          ? `, "product_id" is NOT NULL (an ordered product cannot be deleted)`
+          : "") +
+        (needsTestProvider
+          ? `, and the payment provider enum lacks "test" (test orders would fail to save)`
           : "") +
         ". Nothing was executed.",
       ordersItemsIdType: itemIdType,
       ordersItemsProductNullable: itemProductNullable,
+      ordersPaymentProviderHasTest: testProviderExists,
       statements: STATEMENTS,
     });
   }
@@ -598,14 +634,20 @@ export async function GET(request: Request) {
     "orders_items",
     "product_id"
   );
+  const verifiedTestProvider = await enumHasValue(
+    payload,
+    "enum_orders_payment_provider",
+    "test"
+  );
   const ok =
     (await tableExists(payload, "orders")) &&
     (await tableExists(payload, "orders_items")) &&
     idColumnIsText(verifiedIdType) &&
-    verifiedProductNullable === "YES";
+    verifiedProductNullable === "YES" &&
+    verifiedTestProvider;
 
   payload.logger.info(
-    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}, items.product_id nullable: ${verifiedProductNullable}).`
+    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}, items.product_id nullable: ${verifiedProductNullable}, payment provider has test: ${verifiedTestProvider}).`
   );
 
   return NextResponse.json({
@@ -613,9 +655,10 @@ export async function GET(request: Request) {
     applied: true,
     ordersItemsIdType: verifiedIdType,
     ordersItemsProductNullable: verifiedProductNullable,
+    ordersPaymentProviderHasTest: verifiedTestProvider,
     message: ok
-      ? "Orders tables are ready. Checkout can now record orders."
-      : `Statements ran but "orders_items"."id" is ${verifiedIdType} and "product_id" is nullable=${verifiedProductNullable}; orders or product deletes may still fail. Check the server logs.`,
+      ? "Orders tables are ready. Checkout and test orders can now record orders."
+      : `Statements ran but "orders_items"."id" is ${verifiedIdType}, "product_id" is nullable=${verifiedProductNullable}, and the payment provider enum has "test"=${verifiedTestProvider}; orders or product deletes may still fail. Check the server logs.`,
     executed,
   });
 }

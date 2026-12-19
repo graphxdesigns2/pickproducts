@@ -195,6 +195,67 @@ session as `/admin`:
 
 `?id=<order id>` works as an alternative to `?orderNumber=`.
 
+### Testing orders without spending money
+
+An admin can create a complete **test order** without calling PayPal. It is a
+real order record with `status = paid`, `payment.provider = test`, a
+`TEST-...` order number, linked to an existing storefront customer account, and
+the normal confirmation email is sent. No money moves and nothing is shipped.
+
+1. Create/sign in to a storefront customer account at `/login`.
+2. Log in to `/admin` on the same host (for example
+   `https://www.pickmyproducts.com/admin`).
+3. After deploying the test-order route for the first time, open
+   `https://www.pickmyproducts.com/api/ops/ensure-schema` once while logged
+   into `/admin` so the order payment-provider enum accepts `test` (it is
+   idempotent and reports `ordersPaymentProviderHasTest: true`).
+4. Open the test-order URL in the same browser (admin cookie required):
+
+   ```
+   https://www.pickmyproducts.com/api/ops/test-order?productId=<product id>&customerEmail=<your account email>
+   ```
+
+   Optional query parameters (or send them as a JSON body with `POST`):
+
+   - `qty=1` and `size=M` - quantity and variant/size snapshot
+   - `dryRun=1` - show the resolved product, totals, customer and address
+     without writing anything
+   - `cjSandbox=1` - also create a CJ sandbox order (`isSandbox: 1`, no real
+     charge/fulfillment) and store its order id as `fulfillment.cjOrderId`
+   - `vid=<CJ variant id>` - choose a specific CJ variant; otherwise the first
+     matching variant (by product SKU or size) is used
+   - `logisticName=...`, `fromCountryCode=CN` - override CJ logistics defaults
+   - `name`, `line1`, `line2`, `city`, `state`, `postalCode`, `countryCode`,
+     `phone` - override the placeholder / saved customer shipping address
+
+5. The response includes direct links:
+   - `testOrder.accountUrl` - `/account/orders`, where the test order appears
+     with a **Test order** badge
+   - `email` - whether Resend was configured and sent (or skipped/failed);
+     use `testOrder.previewEmailUrl` to view the HTML or
+     `testOrder.resendEmailUrl` to resend
+   - `cjSandbox` - the CJ order id, chosen variant, and CJ order detail
+     (status / `isSandbox` flag); check it in CJ with the returned order id
+   - `testOrder.adminUrl` - the order in Payload admin
+6. Clean up with `testOrder.cleanupUrl` (or
+   `GET /api/ops/test-order?delete=TEST-...`). Only orders with
+   `payment.provider = test` can be deleted this way; real orders are refused.
+   Use `GET /api/ops/test-order?list=1` to list test orders.
+
+`cjSandbox=1` requires `CJ_API_KEY` in Vercel and uses CJ's
+`/shopping/order/createOrderV2` with `isSandbox: 1` and `payType: 3` (create
+only). It never charges a balance or triggers real logistics/fulfillment. If
+CJ rejects a product/logistics combination, the response includes CJ's message
+and the exact sandbox request for debugging.
+
+This test covers the storefront order record, account order list, confirmation
+email and CJ sandbox order creation. It deliberately skips PayPal. To exercise
+the PayPal button/capture path itself without real money, deploy a preview
+environment with PayPal **sandbox** credentials (`PAYPAL_ENV=sandbox`,
+`NEXT_PUBLIC_PAYPAL_ENV=sandbox`, sandbox client id/secret) and use a PayPal
+sandbox buyer account; the live site is configured with `PAYPAL_ENV=live` and
+a live capture charges real money.
+
 ### Fulfilment
 
 Orders arrive with `fulfillment.status = unfulfilled`. Each line keeps the CJ

@@ -13,6 +13,9 @@ import { useEffect, useState } from 'react';
 const VISIBLE_STATUSES = ['paid', 'refunded', 'cancelled'];
 
 function statusBadge(order) {
+  if (order.payment?.provider === 'test') {
+    return { label: 'Test order', tone: 'badge-warning' };
+  }
   if (order.status === 'refunded') {
     return { label: 'Refunded', tone: 'badge-muted' };
   }

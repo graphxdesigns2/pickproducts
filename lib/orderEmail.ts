@@ -152,6 +152,8 @@ function paymentMethodLabel(provider: unknown): string {
       return "Google Pay";
     case "applepay":
       return "Apple Pay";
+    case "test":
+      return "Test order (no charge)";
     default:
       return "";
   }

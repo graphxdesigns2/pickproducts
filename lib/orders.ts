@@ -27,6 +27,17 @@ export function createOrderNumber(): string {
   return `PMP-${stamp}-${random}`;
 }
 
+/**
+ * Test orders are marked in their order number as well as by
+ * `payment.provider = "test"`, so they are easy to spot and clean up without
+ * being confused with real customer orders.
+ */
+export function createTestOrderNumber(): string {
+  const stamp = Date.now().toString(36).toUpperCase();
+  const random = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `TEST-${stamp}-${random}`;
+}
+
 export type ResolvedLine = {
   product: string | number;
   name: string;

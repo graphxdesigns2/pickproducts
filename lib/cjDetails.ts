@@ -176,6 +176,8 @@ export type CjProductDetail = {
   productKeyEn?: string;
   categoryName?: string;
   variants?: Array<{
+    vid?: string;
+    variantId?: string;
     variantNameEn?: string;
     variantKey?: string;
     variantSku?: string;

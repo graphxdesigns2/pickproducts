@@ -67,21 +67,14 @@ async function checkAdmin(request: Request): Promise<AdminCheck> {
 }
 
 /**
- * Authorize a CJ admin route.
- *
- * - Admin users (logged into /admin) are allowed.
- * - Cron requests are allowed only when `allowCron` is true and they present
- *   the CRON_SECRET bearer token.
- * - Customer sessions are never allowed.
+ * Authorize an admin-only ops route: admin users (logged into /admin) are
+ * allowed, cross-site cookie requests are rejected, and customer sessions are
+ * never allowed. Cron requests are not accepted here; use
+ * `authorizeCjRequest` with `allowCron` for cron-capable routes.
  */
-export async function authorizeCjRequest(
-  request: Request,
-  { allowCron = false }: { allowCron?: boolean } = {}
+export async function authorizeAdminRequest(
+  request: Request
 ): Promise<AuthorizationResult> {
-  if (allowCron && hasValidCronSecret(request)) {
-    return { via: "cron" };
-  }
-
   if (isCrossSiteRequest(request)) {
     return {
       response: NextResponse.json(
@@ -109,4 +102,23 @@ export async function authorizeCjRequest(
       { status: 401 }
     ),
   };
+}
+
+/**
+ * Authorize a CJ admin route.
+ *
+ * - Admin users (logged into /admin) are allowed.
+ * - Cron requests are allowed only when `allowCron` is true and they present
+ *   the CRON_SECRET bearer token.
+ * - Customer sessions are never allowed.
+ */
+export async function authorizeCjRequest(
+  request: Request,
+  { allowCron = false }: { allowCron?: boolean } = {}
+): Promise<AuthorizationResult> {
+  if (allowCron && hasValidCronSecret(request)) {
+    return { via: "cron" };
+  }
+
+  return authorizeAdminRequest(request);
 }

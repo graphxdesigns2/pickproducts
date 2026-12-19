@@ -161,6 +161,7 @@ export const Orders: CollectionConfig = {
             { label: 'PayPal', value: 'paypal' },
             { label: 'Google Pay', value: 'googlepay' },
             { label: 'Apple Pay', value: 'applepay' },
+            { label: 'Test order (no charge)', value: 'test' },
           ],
         },
         { name: 'paypalOrderId', type: 'text', index: true },
