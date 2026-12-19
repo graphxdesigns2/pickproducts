@@ -5,11 +5,10 @@ import { ToastProvider } from "@/context/ToastContext";
 import { CustomerProvider } from "@/context/CustomerContext";
 import { CurrencyProvider } from "@/context/CurrencyContext";
 import PayPalProvider from "@/components/PayPalProvider";
+import { getSiteUrl } from "@/lib/siteUrl";
 
 export const metadata = {
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.com"
-  ),
+  metadataBase: new URL(getSiteUrl()),
   title: "PickMyProducts",
   description: "A curated dropshipping storefront connecting you to trending products from trusted suppliers worldwide.",
 };

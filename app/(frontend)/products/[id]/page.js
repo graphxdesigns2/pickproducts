@@ -4,14 +4,14 @@ import { getPayload } from "payload";
 import config from "@payload-config";
 import ProductDetailClient from "@/components/ProductDetailClient";
 import Footer from "@/components/Footer";
+import { getSiteUrl } from "@/lib/siteUrl";
 
 // Product data changes whenever the catalogue sync runs, and the local Payload
 // API is not a Next.js fetch, so render this page on demand instead of trying
 // to prerender thousands of products at build time.
 export const dynamic = "force-dynamic";
 
-const BASE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.com";
+const BASE_URL = getSiteUrl();
 
 function toPublicProduct(doc) {
   const imageUrl =

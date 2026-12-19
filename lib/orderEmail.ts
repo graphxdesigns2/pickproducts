@@ -17,10 +17,11 @@
  * route.
  */
 
+import { getSiteUrl } from "./siteUrl";
+
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
 const DEFAULT_FROM = "PickMyProducts <orders@pickmyproducts.com>";
 const DEFAULT_REPLY_TO = "support@pickmyproducts.com";
-const DEFAULT_SITE_URL = "https://www.pickmyproducts.com";
 const SUPPORT_EMAIL = "support@pickmyproducts.com";
 
 export type OrderEmailItem = {
@@ -160,9 +161,7 @@ function paymentMethodLabel(provider: unknown): string {
 }
 
 function siteUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_SITE_URL?.trim() || DEFAULT_SITE_URL
-  ).replace(/\/+$/, "");
+  return getSiteUrl();
 }
 
 function firstNameOf(order: OrderEmailOrder): string {
