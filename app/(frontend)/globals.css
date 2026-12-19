@@ -1673,6 +1673,9 @@ nav.main-nav a:hover, nav.main-nav a:focus-visible{
 }
 
 .badge {
+  /* The product-card .badge earlier in this file is absolutely positioned;
+     order status badges sit inline in .order-meta and must not inherit that. */
+  position: static;
   padding: 0.3rem 0.75rem;
   border-radius: 6px;
   font-size: 0.75rem;
