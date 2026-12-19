@@ -7,11 +7,18 @@ import { useCart } from "@/context/CartContext";
 import { useCustomer } from "@/context/CustomerContext";
 import CurrencySelector from "@/components/CurrencySelector";
 
-export default function Header({ search, onSearchChange, onOpenCart, onScrollToId, cartCount: propCartCount }) {
+export default function Header({
+  search = "",
+  onSearchChange,
+  onOpenCart,
+  onScrollToId,
+  cartCount: propCartCount,
+}) {
   const { cart, cartCount: contextCartCount } = useCart() || {};
   const { customer } = useCustomer() || {};
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const searchValue = typeof search === "string" ? search : "";
 
   const totalItems =
     typeof propCartCount === "number"
@@ -23,8 +30,8 @@ export default function Header({ search, onSearchChange, onOpenCart, onScrollToI
       : 0;
 
   function handleSearchKeyDown(e) {
-    if (e.key === "Enter" && search.trim()) {
-      router.push(`/products?search=${encodeURIComponent(search.trim())}`);
+    if (e.key === "Enter" && searchValue.trim()) {
+      router.push(`/products?search=${encodeURIComponent(searchValue.trim())}`);
       setMobileMenuOpen(false);
     }
   }
@@ -44,8 +51,8 @@ export default function Header({ search, onSearchChange, onOpenCart, onScrollToI
             id="searchInput"
             type="text"
             placeholder="Search for products, brands, categories..."
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
+            value={searchValue}
+            onChange={(e) => onSearchChange?.(e.target.value)}
             onKeyDown={handleSearchKeyDown}
           />
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" strokeWidth="2.2">
@@ -70,7 +77,7 @@ export default function Header({ search, onSearchChange, onOpenCart, onScrollToI
             </Link>
             <span className="account-tooltip">{customer ? "Account" : "Log in"}</span>
           </div>
-          <button className="cart-btn" onClick={onOpenCart} aria-label="Open cart">
+          <button className="cart-btn" onClick={() => onOpenCart?.()} aria-label="Open cart">
             <div className="cart-inner">
               <div className="sign">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -139,7 +146,7 @@ export default function Header({ search, onSearchChange, onOpenCart, onScrollToI
           <Link href="/#shop" onClick={closeMobileMenu}>Shop</Link>
           <Link href="/#support" onClick={closeMobileMenu}>Support</Link>
           <Link href="/#about" onClick={closeMobileMenu}>About</Link>
-          <Link href="/login" onClick={closeMobileMenu}>
+          <Link href={customer ? "/account" : "/login"} onClick={closeMobileMenu}>
             {customer ? "Account" : "Log in"}
           </Link>
         </nav>

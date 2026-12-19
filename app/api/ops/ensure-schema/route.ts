@@ -41,8 +41,9 @@ const STATEMENTS = [
   // values only; add "test" without touching existing orders.
   `ALTER TYPE "enum_orders_payment_provider" ADD VALUE IF NOT EXISTS 'test'`,
   `DO $$ BEGIN
-     CREATE TYPE "enum_orders_fulfillment_status" AS ENUM ('unfulfilled', 'submitted', 'shipped', 'delivered');
+     CREATE TYPE "enum_orders_fulfillment_status" AS ENUM ('unfulfilled', 'submitted', 'failed', 'shipped', 'delivered');
    EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  `ALTER TYPE "enum_orders_fulfillment_status" ADD VALUE IF NOT EXISTS 'failed'`,
 
   // --- orders --------------------------------------------------------------
   `CREATE TABLE IF NOT EXISTS "orders" (
@@ -70,8 +71,11 @@ const STATEMENTS = [
      "shipping_address_state" varchar,
      "shipping_address_postal_code" varchar,
      "shipping_address_country_code" varchar,
+     "shipping_address_phone" varchar,
      "fulfillment_status" "enum_orders_fulfillment_status" DEFAULT 'unfulfilled',
      "fulfillment_cj_order_id" varchar,
+     "fulfillment_error" varchar,
+     "fulfillment_last_attempt_at" timestamp(3) with time zone,
      "fulfillment_tracking_number" varchar,
      "fulfillment_tracking_url" varchar,
      "fulfillment_shipped_at" timestamp(3) with time zone,
@@ -85,6 +89,11 @@ const STATEMENTS = [
        FOREIGN KEY ("customer_id") REFERENCES "customers"("id")
        ON DELETE set null ON UPDATE no action;
    EXCEPTION WHEN duplicate_object THEN null; END $$`,
+  // Columns added for real CJ fulfillment (shipping phone, failure status
+  // details). Existing production tables predate them.
+  `ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "shipping_address_phone" varchar`,
+  `ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "fulfillment_error" varchar`,
+  `ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "fulfillment_last_attempt_at" timestamp(3) with time zone`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "orders_order_number_idx" ON "orders" USING btree ("order_number")`,
   `CREATE INDEX IF NOT EXISTS "orders_status_idx" ON "orders" USING btree ("status")`,
   `CREATE INDEX IF NOT EXISTS "orders_customer_id_idx" ON "orders" USING btree ("customer_id")`,
@@ -534,6 +543,10 @@ export async function GET(request: Request) {
   let itemIdType: string | null;
   let itemProductNullable: string | null;
   let testProviderExists = false;
+  let failedFulfillmentExists = false;
+  let shippingPhoneExists = false;
+  let fulfillmentErrorExists = false;
+  let fulfillmentLastAttemptExists = false;
   try {
     ordersExists = await tableExists(payload, "orders");
     itemsExists = await tableExists(payload, "orders_items");
@@ -543,6 +556,18 @@ export async function GET(request: Request) {
       : null;
     testProviderExists = ordersExists
       ? await enumHasValue(payload, "enum_orders_payment_provider", "test")
+      : false;
+    failedFulfillmentExists = ordersExists
+      ? await enumHasValue(payload, "enum_orders_fulfillment_status", "failed")
+      : false;
+    shippingPhoneExists = ordersExists
+      ? Boolean(await columnType(payload, "orders", "shipping_address_phone"))
+      : false;
+    fulfillmentErrorExists = ordersExists
+      ? Boolean(await columnType(payload, "orders", "fulfillment_error"))
+      : false;
+    fulfillmentLastAttemptExists = ordersExists
+      ? Boolean(await columnType(payload, "orders", "fulfillment_last_attempt_at"))
       : false;
   } catch (error: any) {
     payload.logger.error(`Schema check failed: ${error?.message || error}`);
@@ -558,13 +583,24 @@ export async function GET(request: Request) {
   const needsIdRepair = itemsExists && !idColumnIsText(itemIdType);
   const needsProductRepair = itemsExists && itemProductNullable === "NO";
   const needsTestProvider = ordersExists && !testProviderExists;
+  const needsFailedFulfillment = ordersExists && !failedFulfillmentExists;
+  const needsShippingPhone = ordersExists && !shippingPhoneExists;
+  const needsFulfillmentError = ordersExists && !fulfillmentErrorExists;
+  const needsFulfillmentLastAttempt =
+    ordersExists && !fulfillmentLastAttemptExists;
+  const needsFulfillmentSchema =
+    needsFailedFulfillment ||
+    needsShippingPhone ||
+    needsFulfillmentError ||
+    needsFulfillmentLastAttempt;
 
   if (
     ordersExists &&
     itemsExists &&
     !needsIdRepair &&
     !needsProductRepair &&
-    !needsTestProvider
+    !needsTestProvider &&
+    !needsFulfillmentSchema
   ) {
     return NextResponse.json({
       success: true,
@@ -573,6 +609,10 @@ export async function GET(request: Request) {
       ordersItemsIdType: itemIdType,
       ordersItemsProductNullable: itemProductNullable,
       ordersPaymentProviderHasTest: testProviderExists,
+      ordersFulfillmentHasFailed: failedFulfillmentExists,
+      ordersHasShippingPhone: shippingPhoneExists,
+      ordersHasFulfillmentError: fulfillmentErrorExists,
+      ordersHasFulfillmentLastAttempt: fulfillmentLastAttemptExists,
       statements: [],
     });
   }
@@ -593,10 +633,30 @@ export async function GET(request: Request) {
         (needsTestProvider
           ? `, and the payment provider enum lacks "test" (test orders would fail to save)`
           : "") +
+        (needsFailedFulfillment
+          ? `, and the fulfillment status enum lacks "failed"`
+          : "") +
+        (needsShippingPhone ||
+        needsFulfillmentError ||
+        needsFulfillmentLastAttempt
+          ? `, and the orders table lacks fulfillment columns (${[
+              needsShippingPhone ? "shipping_address_phone" : null,
+              needsFulfillmentError ? "fulfillment_error" : null,
+              needsFulfillmentLastAttempt
+                ? "fulfillment_last_attempt_at"
+                : null,
+            ]
+              .filter(Boolean)
+              .join(", ")})`
+          : "") +
         ". Nothing was executed.",
       ordersItemsIdType: itemIdType,
       ordersItemsProductNullable: itemProductNullable,
       ordersPaymentProviderHasTest: testProviderExists,
+      ordersFulfillmentHasFailed: failedFulfillmentExists,
+      ordersHasShippingPhone: shippingPhoneExists,
+      ordersHasFulfillmentError: fulfillmentErrorExists,
+      ordersHasFulfillmentLastAttempt: fulfillmentLastAttemptExists,
       statements: STATEMENTS,
     });
   }
@@ -639,15 +699,33 @@ export async function GET(request: Request) {
     "enum_orders_payment_provider",
     "test"
   );
+  const verifiedFailedFulfillment = await enumHasValue(
+    payload,
+    "enum_orders_fulfillment_status",
+    "failed"
+  );
+  const verifiedShippingPhone = Boolean(
+    await columnType(payload, "orders", "shipping_address_phone")
+  );
+  const verifiedFulfillmentError = Boolean(
+    await columnType(payload, "orders", "fulfillment_error")
+  );
+  const verifiedFulfillmentLastAttempt = Boolean(
+    await columnType(payload, "orders", "fulfillment_last_attempt_at")
+  );
   const ok =
     (await tableExists(payload, "orders")) &&
     (await tableExists(payload, "orders_items")) &&
     idColumnIsText(verifiedIdType) &&
     verifiedProductNullable === "YES" &&
-    verifiedTestProvider;
+    verifiedTestProvider &&
+    verifiedFailedFulfillment &&
+    verifiedShippingPhone &&
+    verifiedFulfillmentError &&
+    verifiedFulfillmentLastAttempt;
 
   payload.logger.info(
-    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}, items.product_id nullable: ${verifiedProductNullable}, payment provider has test: ${verifiedTestProvider}).`
+    `Orders schema ensured (${executed.length} statements, verified: ${ok}, items.id: ${verifiedIdType}, items.product_id nullable: ${verifiedProductNullable}, payment provider has test: ${verifiedTestProvider}, fulfillment has failed: ${verifiedFailedFulfillment}, shipping phone: ${verifiedShippingPhone}, fulfillment error: ${verifiedFulfillmentError}, fulfillment lastAttemptAt: ${verifiedFulfillmentLastAttempt}).`
   );
 
   return NextResponse.json({
@@ -656,9 +734,13 @@ export async function GET(request: Request) {
     ordersItemsIdType: verifiedIdType,
     ordersItemsProductNullable: verifiedProductNullable,
     ordersPaymentProviderHasTest: verifiedTestProvider,
+    ordersFulfillmentHasFailed: verifiedFailedFulfillment,
+    ordersHasShippingPhone: verifiedShippingPhone,
+    ordersHasFulfillmentError: verifiedFulfillmentError,
+    ordersHasFulfillmentLastAttempt: verifiedFulfillmentLastAttempt,
     message: ok
-      ? "Orders tables are ready. Checkout and test orders can now record orders."
-      : `Statements ran but "orders_items"."id" is ${verifiedIdType}, "product_id" is nullable=${verifiedProductNullable}, and the payment provider enum has "test"=${verifiedTestProvider}; orders or product deletes may still fail. Check the server logs.`,
+      ? "Orders tables are ready. Checkout, test orders and CJ fulfillment can now record orders."
+      : `Statements ran but some schema checks failed ("orders_items"."id" is ${verifiedIdType}, "product_id" nullable=${verifiedProductNullable}, payment provider test=${verifiedTestProvider}, fulfillment failed=${verifiedFailedFulfillment}, shipping phone=${verifiedShippingPhone}, fulfillment error=${verifiedFulfillmentError}, lastAttemptAt=${verifiedFulfillmentLastAttempt}); check the server logs.`,
     executed,
   });
 }

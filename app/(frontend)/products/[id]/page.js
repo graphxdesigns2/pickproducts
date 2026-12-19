@@ -11,7 +11,7 @@ import Footer from "@/components/Footer";
 export const dynamic = "force-dynamic";
 
 const BASE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.store";
+  process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.com";
 
 function toPublicProduct(doc) {
   const imageUrl =

@@ -199,6 +199,11 @@ export const Orders: CollectionConfig = {
         { name: 'state', type: 'text' },
         { name: 'postalCode', type: 'text' },
         { name: 'countryCode', type: 'text' },
+        {
+          name: 'phone',
+          type: 'text',
+          admin: { description: 'Required by CJ for shipping labels; falls back to the customer account phone.' },
+        },
       ],
     },
 
@@ -215,6 +220,7 @@ export const Orders: CollectionConfig = {
           options: [
             { label: 'Unfulfilled', value: 'unfulfilled' },
             { label: 'Submitted to CJ', value: 'submitted' },
+            { label: 'Fulfillment failed', value: 'failed' },
             { label: 'Shipped', value: 'shipped' },
             { label: 'Delivered', value: 'delivered' },
           ],
@@ -224,6 +230,23 @@ export const Orders: CollectionConfig = {
           type: 'text',
           label: 'CJ order ID',
           access: { read: ({ req }) => req.user?.collection === 'users' },
+        },
+        {
+          name: 'error',
+          type: 'textarea',
+          label: 'Last fulfillment error',
+          access: { read: ({ req }) => req.user?.collection === 'users' },
+          admin: {
+            readOnly: true,
+            description: 'Why the last automatic/retry CJ submission failed.',
+          },
+        },
+        {
+          name: 'lastAttemptAt',
+          type: 'date',
+          label: 'Last fulfillment attempt',
+          access: { read: ({ req }) => req.user?.collection === 'users' },
+          admin: { readOnly: true },
         },
         { name: 'trackingNumber', type: 'text' },
         { name: 'trackingUrl', type: 'text' },

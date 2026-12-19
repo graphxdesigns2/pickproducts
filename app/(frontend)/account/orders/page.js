@@ -95,7 +95,7 @@ export default function OrdersPage() {
 
     (async () => {
       try {
-        const res = await fetch('/api/orders?limit=50&sort=-createdAt&depth=0', {
+        const res = await fetch('/api/account/orders', {
           credentials: 'include',
           cache: 'no-store',
         });

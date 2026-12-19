@@ -1,4 +1,4 @@
-# PickMyProducts.store — Next.js
+# PickMyProducts.com — Next.js
 
 ## Run it locally
 ```
@@ -16,17 +16,32 @@ recover the values with `vercel env pull .env.local` (Vercel can only hand back
 variables that are not marked *Sensitive*; regenerate those at the provider).
 
 Required: `PAYLOAD_SECRET`, `DATABASE_URL`. Without them Payload cannot start.
-Also used: `BLOB_PUBLIC_READ_WRITE_TOKEN`, `CJ_API_KEY`, `CRON_SECRET`,
+Also used: `BLOB_PUBLIC_READ_WRITE_TOKEN`, `CJ_API_KEY`,
+`CJ_ORDER_PAY_TYPE` (optional, `2` auto-pay from CJ balance or `3` create
+only; defaults to `2`), `CRON_SECRET`,
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID`,
 `PAYPAL_ENV`, `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`,
 `NEXT_PUBLIC_PAYPAL_ENV`, `NEXT_PUBLIC_PAYPAL_CLIENT_ID`,
 `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `NEXT_PUBLIC_SITE_URL`.
+
+The live site is `https://www.pickmyproducts.com`; `NEXT_PUBLIC_SITE_URL`
+should be set to that in Vercel. Code fallbacks default to `.com`, and
+requests to `pickmyproducts.store` / `www.pickmyproducts.store` are
+permanently redirected to `.com` in `next.config.mjs`.
 
 `.env.local` is git-ignored. Never commit real secrets.
 
 ## CJ admin routes
 
 `/api/cj/auth`, `/api/cj/products`, `/api/cj/sync`, `/api/cj/import`, `/api/cj/details` and `/api/cj/cleanup` require an admin session. Log in at `/admin` and call them from the same browser, or send the `payload-token` cookie from a tool.
+
+Storefront customers use a separate `pmp-customer-token` cookie (set by
+`/api/customers/login`, cleared by `/api/customers/logout`), so signing in as a
+customer does not replace an admin session in the same browser and vice versa.
+Customer-only routes (`/api/customers/me`, `/api/account/profile`,
+`/api/account/orders`, checkout customer linking, Google sign-in) read that
+cookie, not `payload-token`. Because the cookie is separate, customers signed
+in before this change need to log in again once.
 
 The daily Vercel cron calls `GET /api/cj/sync`, which works through CJ's whole
 catalogue and keeps a resumable cursor in Payload's key/value store, so a pass
@@ -146,9 +161,12 @@ Cart input is validated server-side: whole quantities between 1 and 99 per
 line, at most 50 lines, duplicate product/size pairs merged, and unknown or
 zero-priced products rejected with a 4xx instead of a 500.
 
-Customers see their own paid orders at `/account/orders`; the Orders collection
-only returns the signed-in customer's records. Guest orders (no session at
-checkout) are visible to admins only.
+Customers see their own paid orders at `/account/orders` through the
+authenticated `/api/account/orders` route, which returns only sanitized
+customer-facing fields for the signed-in customer's orders. Guest orders (no
+session at checkout) are visible to admins only. Account updates go through
+`/api/account/profile`, which whitelists profile fields and requires the
+current password (verified server-side) to change a password.
 
 ### Order confirmation email
 
@@ -205,10 +223,13 @@ the normal confirmation email is sent. No money moves and nothing is shipped.
 1. Create/sign in to a storefront customer account at `/login`.
 2. Log in to `/admin` on the same host (for example
    `https://www.pickmyproducts.com/admin`).
-3. After deploying the test-order route for the first time, open
+3. After deploying schema changes, open
    `https://www.pickmyproducts.com/api/ops/ensure-schema` once while logged
-   into `/admin` so the order payment-provider enum accepts `test` (it is
-   idempotent and reports `ordersPaymentProviderHasTest: true`).
+   into `/admin` so the order tables/enums include `test` provider and the CJ
+   fulfillment fields (it is idempotent and reports
+   `ordersPaymentProviderHasTest: true`, `ordersFulfillmentHasFailed: true`,
+   `ordersHasShippingPhone: true`, `ordersHasFulfillmentError: true`,
+   `ordersHasFulfillmentLastAttempt: true`).
 4. Open the test-order URL in the same browser (admin cookie required):
 
    ```
@@ -260,9 +281,63 @@ a live capture charges real money.
 
 Orders arrive with `fulfillment.status = unfulfilled`. Each line keeps the CJ
 product id and SKU it was bought as, so an order can still be fulfilled after
-the product is re-synced or deleted. After placing the order with CJ, record the
-supplier order id and tracking number in the admin; the customer's order page
-shows the tracking link once it is set.
+the product is re-synced or deleted.
+
+When a **real** order is captured as `paid`, `capture-order` sends the
+confirmation email and then schedules CJ fulfillment after the response using
+Next.js `after()`. The order is submitted to CJ's
+`/shopping/order/createOrderV2` with `isSandbox: 0` and `payType` controlled by
+`CJ_ORDER_PAY_TYPE`:
+
+- `2` (default) — create the order and pay from the CJ balance automatically
+- `3` — create the order only; pay/confirm manually in CJ
+
+Test orders (`payment.provider = test`) are never auto-submitted for real
+fulfillment. A CJ failure never fails PayPal capture: the failure is stored on
+the order (`fulfillment.status = "failed"`, `fulfillment.error`,
+`fulfillment.lastAttemptAt`) so the admin can fix the cause and retry.
+
+Variant selection for real orders is strict: the CJ variant is matched from the
+line's `size`, the product SKU, or an explicit `vid` passed to the retry route.
+If a multi-variant CJ product has no unique match, the order is marked failed
+instead of guessing; products with a single variant are allowed. Missing
+shipping name, street, city, state, postal code, country code, phone or email
+also fails with a clear error (phone/email/name can fall back to the linked
+customer account; phone is collected at checkout for Google Pay and read from
+PayPal when available).
+
+When CJ creates the order, `fulfillment.status` becomes `submitted` and
+`fulfillment.cjOrderId` stores the supplier order id. If saving that id locally
+fails after CJ already created the order, the route reports a `warning` rather
+than letting a retry create a duplicate.
+
+Admin-only inspection and retry (same browser session as `/admin`, or admin
+cookie):
+
+- `GET /api/ops/fulfill-order?list=failed` — paid non-test orders that are
+  `unfulfilled` or `failed`, with their last error and attempt time
+- `GET /api/ops/fulfill-order?orderNumber=PMP-...` — retry fulfillment (also
+  accepts `?id=<order id>`); optional `vid`, `logisticName`, `fromCountryCode`,
+  `phone`
+- `POST /api/ops/fulfill-order` with `{ "orderNumber": "PMP-..." }` — same retry
+
+Once tracking is available, record `fulfillment.status`, `trackingNumber` and
+`trackingUrl` in the admin; the customer's order page shows the tracking link
+once it is set.
+
+### Storefront auth and Google sign-in
+
+- `/api/customers/login`, `/api/customers/logout` and `/api/customers/me`
+  override Payload's routes to use the `pmp-customer-token` cookie (httpOnly,
+  secure in production, `sameSite=lax`, `path=/`, 2 hour lifetime). The token
+  is a Payload-signed customer JWT backed by a `sessions` row.
+- `/api/auth/google/start` creates a random OAuth `state`, stores it in the
+  httpOnly `pmp_oauth_state` cookie scoped to `/api/auth/google` (10 minutes),
+  and redirects to Google. The callback compares `state` timing-safely, clears
+  the cookie, requires a verified Google email, never resets the password of an
+  existing customer, and sets `pmp-customer-token` for the session.
+- Supplier-only product fields (`cjPid`, `cjSku`, `cjCostPrice`) are readable
+  only by admin (`users`) sessions — not by storefront customers or guests.
 
 ### Database schema in production
 
@@ -276,8 +351,17 @@ After deploying a schema change, do one of:
 - run the app locally in development against the production `DATABASE_URL`
   (`vercel env pull .env.local && npm run dev`) — the push runs on boot, or
 - with an admin session, call `GET /api/ops/ensure-schema`. It creates the
-  `orders` / `orders_items` tables with the DDL Payload would generate, and is
-  idempotent; `?dryRun=1` only reports what is missing.
+  `orders` / `orders_items` tables with the DDL Payload would generate, adds
+  the CJ fulfillment columns/enum values (`shipping_address_phone`,
+  `fulfillment_error`, `fulfillment_last_attempt_at`,
+  `enum_orders_fulfillment_status = 'failed'`) to existing tables, and is
+  idempotent; `?dryRun=1` only reports what is missing. The response reports
+  `ordersFulfillmentHasFailed`, `ordersHasShippingPhone`,
+  `ordersHasFulfillmentError` and `ordersHasFulfillmentLastAttempt` after
+  verifying.
+
+Run `GET /api/ops/ensure-schema` once as admin immediately after deploying
+schema changes, before real checkout traffic triggers CJ auto-fulfillment.
 
 `ensure-schema` spells the DDL out because drizzle-kit cannot run on Vercel: the
 package is left out of the deployed function, and a bare `drizzle-kit/api`

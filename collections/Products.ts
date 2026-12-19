@@ -85,9 +85,10 @@ export const Products: CollectionConfig = {
         description: 'Unique product ID from CJ Dropshipping',
       },
       // Supplier identifiers stay in the admin; the public storefront API
-      // must not expose them.
+      // must not expose them. Only admin (users) sessions count: a logged-in
+      // customer must not see them either.
       access: {
-        read: ({ req }) => Boolean(req.user),
+        read: ({ req }) => req.user?.collection === 'users',
       },
     },
     {
@@ -95,7 +96,7 @@ export const Products: CollectionConfig = {
       type: 'text',
       label: 'CJ SKU',
       access: {
-        read: ({ req }) => Boolean(req.user),
+        read: ({ req }) => req.user?.collection === 'users',
       },
     },
     {
@@ -107,7 +108,7 @@ export const Products: CollectionConfig = {
       },
       // Never reveal what the store pays for a product.
       access: {
-        read: ({ req }) => Boolean(req.user),
+        read: ({ req }) => req.user?.collection === 'users',
       },
     },
     {

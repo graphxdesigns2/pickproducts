@@ -62,10 +62,17 @@ type PickedVariant = {
   variantKey?: string;
   variantNameEn?: string;
   productName?: string;
-  selectedBy: "explicit-vid" | "size" | "product-sku" | "first-variant";
+  selectedBy:
+    | "explicit-vid"
+    | "size"
+    | "product-sku"
+    | "single-variant"
+    | "first-variant";
 };
 
-function variantHaystack(variant: CjProductDetail["variants"] extends Array<infer T> ? T : never): string {
+function variantHaystack(
+  variant: CjProductDetail["variants"] extends Array<infer T> ? T : never
+): string {
   return `${variant.variantKey || ""} ${variant.variantNameEn || ""}`.toLowerCase();
 }
 
@@ -73,29 +80,77 @@ function variantIdOf(variant: any): string {
   return cleanText(variant?.vid || variant?.variantId, 80);
 }
 
+function variantMatchesSize(
+  variant: CjProductDetail["variants"] extends Array<infer T> ? T : never,
+  size: string
+): boolean {
+  const haystack = variantHaystack(variant);
+  if (haystack.includes(size)) return true;
+  // Match whole option tokens such as "black-m" or "m / red" without
+  // letting "s" match every word.
+  return haystack
+    .split(/[-/,|_;()\s]+/)
+    .filter(Boolean)
+    .some((part) => part === size);
+}
+
+function variantLabel(variant: any): string {
+  return (
+    cleanText(
+      variant?.variantKey ||
+        variant?.variantNameEn ||
+        variant?.variantSku ||
+        variantIdOf(variant),
+      100
+    ) || "unnamed"
+  );
+}
+
+type VariantPickResult = { variant?: PickedVariant; error?: string };
+
 function pickCjVariant(
   detail: CjProductDetail,
   pid: string,
-  options: { size?: string; explicitVid?: string; productSku?: string }
-): PickedVariant | null {
+  options: {
+    size?: string;
+    explicitVid?: string;
+    productSku?: string;
+    strict?: boolean;
+  }
+): VariantPickResult {
   const variants = Array.isArray(detail.variants) ? detail.variants : [];
+
+  const makeVariant = (
+    variant: any | undefined,
+    vidOverride: string | undefined,
+    selectedBy: PickedVariant["selectedBy"]
+  ): PickedVariant => ({
+    pid,
+    vid: vidOverride || variantIdOf(variant) || undefined,
+    sku: cleanText(variant?.variantSku, 100) || undefined,
+    variantKey: cleanText(variant?.variantKey, 200) || undefined,
+    variantNameEn: cleanText(variant?.variantNameEn, 200) || undefined,
+    productName: cleanText(detail.productNameEn, 200) || undefined,
+    selectedBy,
+  });
 
   if (options.explicitVid) {
     const matched = variants.find(
       (variant) => variantIdOf(variant) === options.explicitVid
     );
+    if (options.strict && variants.length > 0 && !matched) {
+      return {
+        error: `CJ variant "${options.explicitVid}" was not found on product ${pid}.`,
+      };
+    }
     return {
-      pid,
-      vid: options.explicitVid,
-      sku: cleanText(matched?.variantSku, 100) || undefined,
-      variantKey: cleanText(matched?.variantKey, 200) || undefined,
-      variantNameEn: cleanText(matched?.variantNameEn, 200) || undefined,
-      productName: cleanText(detail.productNameEn, 200) || undefined,
-      selectedBy: "explicit-vid",
+      variant: makeVariant(matched, options.explicitVid, "explicit-vid"),
     };
   }
 
-  if (variants.length === 0) return null;
+  if (variants.length === 0) {
+    return { error: `CJ product ${pid} has no variants to choose from.` };
+  }
 
   const size = cleanText(options.size, 100).toLowerCase();
   const productSku = cleanText(options.productSku, 100).toLowerCase();
@@ -104,52 +159,70 @@ function pickCjVariant(
   let selectedBy: PickedVariant["selectedBy"] = "first-variant";
 
   if (productSku) {
-    selected = variants.find(
-      (variant) => cleanText(variant.variantSku, 100).toLowerCase() === productSku
+    const skuMatches = variants.filter(
+      (variant) =>
+        cleanText(variant.variantSku, 100).toLowerCase() === productSku
     );
-    if (selected) selectedBy = "product-sku";
+    if (skuMatches.length === 1 || (!options.strict && skuMatches.length > 1)) {
+      selected = skuMatches[0];
+      selectedBy = "product-sku";
+    } else if (options.strict && skuMatches.length > 1) {
+      return {
+        error: `SKU "${options.productSku}" matches ${skuMatches.length} variants on CJ product ${pid}; refusing to guess for a real order.`,
+      };
+    }
   }
 
   if (!selected && size) {
-    selected = variants.find((variant) => {
-      const haystack = variantHaystack(variant);
-      if (haystack.includes(size)) return true;
-      // Match whole option tokens such as "black-m" or "m / red" without
-      // letting "s" match every word.
-      return haystack
-        .split(/[-/,|_;()\s]+/)
-        .filter(Boolean)
-        .some((part) => part === size);
-    });
-    if (selected) selectedBy = "size";
+    const sizeMatches = variants.filter((variant) =>
+      variantMatchesSize(variant, size)
+    );
+    if (sizeMatches.length === 1 || (!options.strict && sizeMatches.length > 1)) {
+      selected = sizeMatches[0];
+      selectedBy = "size";
+    } else if (options.strict && sizeMatches.length > 1) {
+      return {
+        error: `Size "${options.size}" matches ${sizeMatches.length} variants on CJ product ${pid} (${sizeMatches
+          .map(variantLabel)
+          .join(", ")}); refusing to guess for a real order.`,
+      };
+    }
   }
 
-  if (!selected) selected = variants[0];
+  if (!selected) {
+    if (options.strict && variants.length > 1) {
+      return {
+        error: `No CJ variant matched ${
+          options.size ? `size "${options.size}"` : "any selected option"
+        } for CJ product ${pid}; ${variants.length} variants are available (${variants
+          .slice(0, 8)
+          .map(variantLabel)
+          .join(", ")}). Refusing to guess for a real order.`,
+      };
+    }
+    selected = variants[0];
+    selectedBy = variants.length === 1 ? "single-variant" : "first-variant";
+  }
 
   const vid = variantIdOf(selected);
   const sku = cleanText(selected.variantSku, 100);
-  if (!vid && !sku) return null;
+  if (!vid && !sku) {
+    return {
+      error: `CJ product ${pid} has no usable variant (no vid or SKU).`,
+    };
+  }
 
-  return {
-    pid,
-    vid: vid || undefined,
-    sku: sku || undefined,
-    variantKey: cleanText(selected.variantKey, 200) || undefined,
-    variantNameEn: cleanText(selected.variantNameEn, 200) || undefined,
-    productName: cleanText(detail.productNameEn, 200) || undefined,
-    selectedBy,
-  };
+  return { variant: makeVariant(selected, undefined, selectedBy) };
 }
 
-export type CjSandboxOrderOptions = {
-  /** Explicit CJ variant id. Useful when testing a product with several variants. */
-  vid?: string;
-  logisticName?: string;
-  fromCountryCode?: string;
-  phone?: string;
-};
+export type CjOrderStage =
+  | "auth"
+  | "address"
+  | "variant"
+  | "createOrderV2"
+  | "guard";
 
-export type CjSandboxOrderResult = {
+export type CjOrderResult = {
   success: boolean;
   orderId?: string;
   orderNumber?: string;
@@ -166,17 +239,39 @@ export type CjSandboxOrderResult = {
   } | null;
   cjRequest?: Record<string, unknown>;
   error?: string;
-  stage?: "auth" | "variant" | "createOrderV2";
+  warning?: string;
+  stage?: CjOrderStage;
   cjResponse?: unknown;
+  payType?: number;
+  isSandbox?: number;
+};
+
+export type CjSandboxOrderOptions = {
+  /** Explicit CJ variant id. Useful when testing a product with several variants. */
+  vid?: string;
+  logisticName?: string;
+  fromCountryCode?: string;
+  phone?: string;
+};
+
+export type CjFulfillmentOptions = CjSandboxOrderOptions & {
+  /** Override the real-order CJ payment mode (2 = balance auto-pay, 3 = create only). */
+  payType?: number;
+};
+
+type SubmitCjOrderOptions = CjFulfillmentOptions & {
+  mode: "sandbox" | "real";
 };
 
 async function fetchCjOrderDetail(
   accessToken: string,
   orderId: string
-): Promise<CjSandboxOrderResult["cjDetail"]> {
+): Promise<CjOrderResult["cjDetail"]> {
   try {
     const response = await fetch(
-      `${CJ_BASE}/shopping/order/getOrderDetail?orderId=${encodeURIComponent(orderId)}`,
+      `${CJ_BASE}/shopping/order/getOrderDetail?orderId=${encodeURIComponent(
+        orderId
+      )}`,
       {
         method: "GET",
         headers: {
@@ -205,24 +300,90 @@ async function fetchCjOrderDetail(
   }
 }
 
-/**
- * Create a CJ sandbox order for a test order. `isSandbox` is always hard-coded
- * to 1 here and never taken from user input, so this function can never place a
- * real paid order or trigger real fulfillment. It only creates the order in CJ
- * (status CREATED); no balance is charged.
- */
-export async function createCjSandboxOrder(
+function resolveRealPayType(override?: number): number {
+  const configured = Number(process.env.CJ_ORDER_PAY_TYPE);
+  const candidate = Number.isInteger(override)
+    ? Number(override)
+    : Number.isInteger(configured)
+    ? configured
+    : 2;
+
+  // 2 = pay from CJ balance automatically. 3 = create the order only (pay
+  // manually in CJ). 1 (hosted page payment) is deprecated by CJ.
+  if (candidate === 2 || candidate === 3) return candidate;
+  return 2;
+}
+
+async function loadLinkedCustomer(
+  payload: Payload,
+  order: any
+): Promise<any | null> {
+  const reference =
+    typeof order?.customer === "object" && order.customer
+      ? order.customer.id
+      : order?.customer;
+  if (!reference) return null;
+  try {
+    return await payload.findByID({
+      collection: "customers" as any,
+      id: reference,
+      depth: 0,
+      overrideAccess: true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function recordFulfillmentFailure(
   payload: Payload,
   order: any,
-  options: CjSandboxOrderOptions = {}
-): Promise<CjSandboxOrderResult> {
+  stage: CjOrderStage | undefined,
+  errorMessage: string
+): Promise<void> {
+  const message = `${stage ? `[${stage}] ` : ""}${errorMessage}`.slice(0, 2000);
+  try {
+    await payload.update({
+      collection: "orders" as any,
+      id: order.id,
+      overrideAccess: true,
+      data: {
+        fulfillment: {
+          ...(order.fulfillment || {}),
+          status: "failed",
+          error: message,
+          lastAttemptAt: new Date().toISOString(),
+        },
+      } as any,
+    });
+  } catch (error) {
+    console.error(
+      `Could not record CJ fulfillment failure for order ${
+        order.orderNumber || order.id
+      }:`,
+      error
+    );
+  }
+}
+
+/**
+ * Shared CJ createOrderV2 submission for both sandbox test orders and real
+ * paid orders. Callers choose the mode; sandbox mode can never charge a
+ * balance or ship anything.
+ */
+async function submitCjOrder(
+  payload: Payload,
+  order: any,
+  options: SubmitCjOrderOptions
+): Promise<CjOrderResult> {
+  const isSandbox = options.mode === "sandbox";
   const apiKey = process.env.CJ_API_KEY?.trim();
   if (!apiKey) {
     return {
       success: false,
       stage: "auth",
       error:
-        "CJ_API_KEY is not configured. Add it in Vercel (and redeploy) to create sandbox orders.",
+        "CJ_API_KEY is not configured. Add it in Vercel (and redeploy) to submit orders to CJ.",
     };
   }
 
@@ -243,12 +404,15 @@ export async function createCjSandboxOrder(
       return {
         success: false,
         stage: "variant",
-        error: "The test order has no line items to send to CJ.",
+        error: isSandbox
+          ? "The test order has no line items to send to CJ."
+          : "The order has no line items to send to CJ.",
       };
     }
 
     const products: Array<Record<string, unknown>> = [];
     const chosenVariants: PickedVariant[] = [];
+    const detailCache = new Map<string, CjProductDetail>();
 
     for (const item of items) {
       let pid = cleanText(item.cjPid, 100);
@@ -283,35 +447,46 @@ export async function createCjSandboxOrder(
         };
       }
 
-      let detail: CjProductDetail;
-      try {
-        detail = await fetchCjProductDetail(accessToken, pid);
-      } catch (error: any) {
-        return {
-          success: false,
-          stage: "variant",
-          error: `Could not load CJ product ${pid}: ${error?.message || String(error)}`,
-        };
+      let detail = detailCache.get(pid);
+      if (!detail) {
+        try {
+          detail = await fetchCjProductDetail(accessToken, pid);
+          detailCache.set(pid, detail);
+        } catch (error: any) {
+          return {
+            success: false,
+            stage: "variant",
+            error: `Could not load CJ product ${pid}: ${
+              error?.message || String(error)
+            }`,
+          };
+        }
       }
-      const variant = pickCjVariant(detail, pid, {
+
+      const pick = pickCjVariant(detail, pid, {
         size: item.size ? String(item.size) : undefined,
         explicitVid: items.length === 1 ? options.vid : undefined,
         productSku,
+        strict: !isSandbox,
       });
 
-      if (!variant) {
+      if (!pick.variant) {
         return {
           success: false,
           stage: "variant",
-          error: `CJ product ${pid} has no usable variant (no vid or SKU).`,
+          error: pick.error || `CJ product ${pid} has no usable variant.`,
         };
       }
 
+      const variant = pick.variant;
       chosenVariants.push(variant);
 
       const line: Record<string, unknown> = {
         quantity: Math.max(1, Math.floor(Number(item.qty) || 1)),
-        storeLineItemId: `pmp-line-${String(item.id || chosenVariants.length).slice(0, 20)}`,
+        storeLineItemId: `pmp-line-${String(item.id || chosenVariants.length).slice(
+          0,
+          20
+        )}`,
       };
       if (variant.vid) line.vid = variant.vid;
       if (variant.sku) line.sku = variant.sku;
@@ -322,25 +497,94 @@ export async function createCjSandboxOrder(
     }
 
     const address = order.shippingAddress || {};
-    const countryCode =
-      normalizeCountryCode(address.countryCode) ||
-      DEFAULT_CJ_SANDBOX_SHIPPING.countryCode;
-    const shipping = {
-      name: cleanText(address.name, 80) || DEFAULT_CJ_SANDBOX_SHIPPING.name,
-      line1:
-        cleanText(address.line1, 300) || DEFAULT_CJ_SANDBOX_SHIPPING.line1,
-      line2: cleanText(address.line2, 300),
-      city: cleanText(address.city, 80) || DEFAULT_CJ_SANDBOX_SHIPPING.city,
-      state:
-        cleanText(address.state, 80) || DEFAULT_CJ_SANDBOX_SHIPPING.state,
-      postalCode:
-        cleanText(address.postalCode, 30) ||
-        DEFAULT_CJ_SANDBOX_SHIPPING.postalCode,
-      countryCode,
-      phone:
-        cleanText(options.phone, 30) || DEFAULT_CJ_SANDBOX_SHIPPING.phone,
-    };
+    const linkedCustomer = isSandbox
+      ? null
+      : await loadLinkedCustomer(payload, order);
 
+    let shipping: {
+      name: string;
+      line1: string;
+      line2: string;
+      city: string;
+      state: string;
+      postalCode: string;
+      countryCode: string;
+      phone: string;
+    };
+    let shippingEmail: string;
+
+    if (isSandbox) {
+      const countryCode =
+        normalizeCountryCode(address.countryCode) ||
+        DEFAULT_CJ_SANDBOX_SHIPPING.countryCode;
+      shipping = {
+        name: cleanText(address.name, 80) || DEFAULT_CJ_SANDBOX_SHIPPING.name,
+        line1:
+          cleanText(address.line1, 300) || DEFAULT_CJ_SANDBOX_SHIPPING.line1,
+        line2: cleanText(address.line2, 300),
+        city: cleanText(address.city, 80) || DEFAULT_CJ_SANDBOX_SHIPPING.city,
+        state:
+          cleanText(address.state, 80) || DEFAULT_CJ_SANDBOX_SHIPPING.state,
+        postalCode:
+          cleanText(address.postalCode, 30) ||
+          DEFAULT_CJ_SANDBOX_SHIPPING.postalCode,
+        countryCode,
+        phone:
+          cleanText(options.phone, 30) ||
+          cleanText(address.phone, 30) ||
+          DEFAULT_CJ_SANDBOX_SHIPPING.phone,
+      };
+      shippingEmail = cleanText(order.email, 100);
+    } else {
+      const customerName = linkedCustomer
+        ? [(linkedCustomer as any).firstName, (linkedCustomer as any).lastName]
+            .filter(Boolean)
+            .join(" ")
+            .trim() ||
+          cleanText((linkedCustomer as any).name, 120)
+        : "";
+      shipping = {
+        name: cleanText(address.name, 80) || customerName,
+        line1: cleanText(address.line1, 300),
+        line2: cleanText(address.line2, 300),
+        city: cleanText(address.city, 80),
+        state: cleanText(address.state, 80),
+        postalCode: cleanText(address.postalCode, 30),
+        countryCode: normalizeCountryCode(address.countryCode),
+        phone:
+          cleanText(options.phone, 30) ||
+          cleanText(address.phone, 30) ||
+          cleanText((linkedCustomer as any)?.phone, 30),
+      };
+      shippingEmail = cleanText(
+        order.email || (linkedCustomer as any)?.email,
+        100
+      );
+
+      const missing: string[] = [];
+      if (!shipping.name) missing.push("name");
+      if (!shipping.line1) missing.push("street");
+      if (!shipping.city) missing.push("city");
+      if (!shipping.state) missing.push("state");
+      if (!shipping.postalCode) missing.push("postal code");
+      if (!shipping.countryCode) missing.push("country code");
+      if (!shipping.phone) missing.push("phone");
+      if (!shippingEmail) missing.push("email");
+      if (missing.length > 0) {
+        return {
+          success: false,
+          stage: "address",
+          error: `Shipping details are incomplete for CJ: missing ${missing.join(
+            ", "
+          )}. Update the order or the customer account and retry.`,
+        };
+      }
+    }
+
+    // Real paid orders default to payType 2 (CJ balance auto-payment), which
+    // confirms and pays the order in one call. Sandbox test orders always use
+    // payType 3 with isSandbox 1 so they can never charge or ship anything.
+    const payType = isSandbox ? 3 : resolveRealPayType(options.payType);
     const cjRequest = {
       orderNumber: cleanText(order.orderNumber, 100),
       shippingZip: shipping.postalCode,
@@ -353,12 +597,12 @@ export async function createCjSandboxOrder(
       shippingCustomerName: shipping.name,
       shippingAddress: shipping.line1,
       shippingAddress2: shipping.line2,
-      email: cleanText(order.email, 100),
-      remark: "PickMyProducts sandbox test order (no real charge)",
-      // payType 3 creates the order only; isSandbox 1 is fixed here so this
-      // endpoint can never place a real, chargeable CJ order.
-      payType: 3,
-      isSandbox: 1,
+      email: shippingEmail,
+      remark: isSandbox
+        ? "PickMyProducts sandbox test order (no real charge)"
+        : `PickMyProducts order ${cleanText(order.orderNumber, 100)}`,
+      payType,
+      isSandbox: isSandbox ? 1 : 0,
       logisticName:
         cleanText(options.logisticName, 50) || "CJPacket Ordinary",
       fromCountryCode:
@@ -401,8 +645,7 @@ export async function createCjSandboxOrder(
         success: false,
         stage: "createOrderV2",
         error:
-          data?.message ||
-          `CJ createOrderV2 returned HTTP ${response.status}`,
+          data?.message || `CJ createOrderV2 returned HTTP ${response.status}`,
         cjRequest,
         cjResponse: data ?? responseText.slice(0, 1000),
       };
@@ -411,18 +654,36 @@ export async function createCjSandboxOrder(
     const orderId = String(data.data.orderId);
     const logisticsMiss = Boolean(data.data.logisticsMiss);
 
-    await payload.update({
-      collection: "orders" as any,
-      id: order.id,
-      overrideAccess: true,
-      data: {
-        fulfillment: {
-          ...(order.fulfillment || {}),
-          status: "submitted",
-          cjOrderId: orderId,
-        },
-      } as any,
-    });
+    let saveWarning: string | undefined;
+    try {
+      await payload.update({
+        collection: "orders" as any,
+        id: order.id,
+        overrideAccess: true,
+        data: {
+          fulfillment: isSandbox
+            ? {
+                ...(order.fulfillment || {}),
+                status: "submitted",
+                cjOrderId: orderId,
+              }
+            : {
+                ...(order.fulfillment || {}),
+                status: "submitted",
+                cjOrderId: orderId,
+                error: null,
+                lastAttemptAt: new Date().toISOString(),
+              },
+        } as any,
+      });
+    } catch (error: any) {
+      // CJ already created the order; report success with the id so the admin
+      // can reconcile instead of retrying and creating a duplicate.
+      saveWarning = `CJ order ${orderId} was created, but the local order could not be updated: ${
+        error?.message || String(error)
+      }`;
+      console.error(saveWarning, error);
+    }
 
     const cjDetail = await fetchCjOrderDetail(accessToken, orderId);
 
@@ -436,13 +697,98 @@ export async function createCjSandboxOrder(
       chosenVariants,
       cjDetail,
       cjRequest,
+      payType,
+      isSandbox: isSandbox ? 1 : 0,
+      ...(saveWarning ? { warning: saveWarning } : {}),
     };
   } catch (error: any) {
-    console.error("CJ sandbox order error:", error);
+    console.error("CJ order submission error:", error);
     return {
       success: false,
       stage: "createOrderV2",
       error: error?.message || String(error),
     };
   }
+}
+
+/**
+ * Create a CJ sandbox order for a test order. `isSandbox` is hard-coded to 1
+ * here and `payType` to 3, so this function can never place a real paid order
+ * or trigger real fulfillment. It only creates the order in CJ (status
+ * CREATED); no balance is charged.
+ */
+export async function createCjSandboxOrder(
+  payload: Payload,
+  order: any,
+  options: CjSandboxOrderOptions = {}
+): Promise<CjOrderResult> {
+  return submitCjOrder(payload, order, { ...options, mode: "sandbox" });
+}
+
+/**
+ * Submit a paid real order to CJ for fulfillment.
+ *
+ * Real orders use isSandbox 0 and payType 2 (CJ balance auto-payment) by
+ * default, configurable with CJ_ORDER_PAY_TYPE=2|3. Missing shipping details
+ * and ambiguous multi-variant products are rejected instead of guessing, and
+ * every failure is stored on the order (`fulfillment.status = "failed"`,
+ * `fulfillment.error`, `fulfillment.lastAttemptAt`) so the admin can fix it and
+ * retry with `/api/ops/fulfill-order`.
+ */
+export async function fulfillPaidOrderWithCj(
+  payload: Payload,
+  order: any,
+  options: CjFulfillmentOptions = {}
+): Promise<CjOrderResult> {
+  if (!order) {
+    return { success: false, stage: "guard", error: "Order is missing." };
+  }
+  if (order.payment?.provider === "test") {
+    return {
+      success: false,
+      stage: "guard",
+      error:
+        "Test orders are never submitted to CJ for real fulfillment. Use the test-order route's cjSandbox option instead.",
+    };
+  }
+  if (order.status !== "paid") {
+    return {
+      success: false,
+      stage: "guard",
+      error: `Order status is "${order.status || "unknown"}"; only paid orders can be fulfilled.`,
+    };
+  }
+
+  const fulfillmentStatus = order.fulfillment?.status;
+  if (
+    fulfillmentStatus === "shipped" ||
+    fulfillmentStatus === "delivered" ||
+    (fulfillmentStatus === "submitted" && order.fulfillment?.cjOrderId)
+  ) {
+    return {
+      success: false,
+      stage: "guard",
+      error: `Order is already ${fulfillmentStatus}${
+        order.fulfillment?.cjOrderId
+          ? ` (CJ order ${order.fulfillment.cjOrderId})`
+          : ""
+      }.`,
+    };
+  }
+
+  const result = await submitCjOrder(payload, order, {
+    ...options,
+    mode: "real",
+  });
+
+  if (!result.success) {
+    await recordFulfillmentFailure(
+      payload,
+      order,
+      result.stage,
+      result.error || "CJ fulfillment failed."
+    );
+  }
+
+  return result;
 }

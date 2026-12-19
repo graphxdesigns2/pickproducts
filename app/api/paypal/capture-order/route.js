@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { getPayload } from "payload";
 import configPromise from "@payload-config";
 import { getAccessToken, PAYPAL_API } from "@/lib/paypal";
@@ -9,6 +9,46 @@ import {
   recordPaymentError,
 } from "@/lib/orders";
 import { sendOrderConfirmationEmail } from "@/lib/orderEmail";
+import { fulfillPaidOrderWithCj } from "@/lib/cjOrders";
+
+// CJ order submission runs after the response, so allow time for it to finish.
+export const maxDuration = 60;
+
+/**
+ * Submit a paid real order to CJ after the capture response has been sent.
+ * Best-effort: a CJ failure never affects the payment response and is stored
+ * on the order by fulfillPaidOrderWithCj.
+ */
+function scheduleCjFulfillment(payloadCms, order) {
+  if (!order) return;
+  if (order.payment?.provider === "test") return;
+  const status = order.fulfillment?.status || "unfulfilled";
+  if (status === "submitted" || status === "shipped" || status === "delivered") {
+    return;
+  }
+
+  try {
+    after(async () => {
+      try {
+        const result = await fulfillPaidOrderWithCj(payloadCms, order);
+        if (!result.success) {
+          console.error(
+            `CJ auto-fulfillment failed for ${
+              order.orderNumber || order.id
+            } (${result.stage || "unknown"}): ${result.error}`
+          );
+        }
+      } catch (error) {
+        console.error(
+          `CJ auto-fulfillment crashed for ${order.orderNumber || order.id}:`,
+          error
+        );
+      }
+    });
+  } catch (error) {
+    console.error("Could not schedule CJ auto-fulfillment:", error);
+  }
+}
 
 /**
  * Email the receipt after the payment is recorded. Best-effort only: the
@@ -120,6 +160,7 @@ export async function POST(request) {
           }
           if (justPaid) {
             await sendConfirmationEmail(order);
+            scheduleCjFulfillment(payloadCms, order);
           }
 
           return success(order, existingData);
@@ -185,6 +226,7 @@ export async function POST(request) {
     }
     if (justPaid) {
       await sendConfirmationEmail(order);
+      scheduleCjFulfillment(payloadCms, order);
     }
 
     return success(order, captureData);

@@ -1,10 +1,38 @@
-﻿import { NextResponse } from "next/server";
+﻿import { randomBytes, timingSafeEqual } from "node:crypto";
+import { NextResponse } from "next/server";
 import { OAuth2Client } from "google-auth-library";
 import { getPayload } from "payload";
 import config from "@payload-config";
+import {
+  mintCustomerSession,
+  readCookie,
+  setCustomerCookie,
+} from "@/lib/customerSession";
 
-function generateRandomPassword() {
-  return Math.random().toString(36).slice(-16) + Math.random().toString(36).slice(-16);
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const OAUTH_STATE_COOKIE = "pmp_oauth_state";
+const OAUTH_STATE_COOKIE_PATH = "/api/auth/google";
+
+function safeEqual(a, b) {
+  const aBuffer = Buffer.from(a);
+  const bBuffer = Buffer.from(b);
+  return (
+    aBuffer.length === bBuffer.length && timingSafeEqual(aBuffer, bBuffer)
+  );
+}
+
+function clearStateCookie(response) {
+  response.cookies.set(OAUTH_STATE_COOKIE, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: OAUTH_STATE_COOKIE_PATH,
+    maxAge: 0,
+    expires: new Date(0),
+  });
+  return response;
 }
 
 // A failed sign-in lands on /login with the stage that broke. The full error is
@@ -14,7 +42,7 @@ function fail(origin, step) {
   const url = new URL("/login", origin);
   url.searchParams.set("error", "oauth_failed");
   url.searchParams.set("step", step);
-  return NextResponse.redirect(url);
+  return clearStateCookie(NextResponse.redirect(url));
 }
 
 export async function GET(request) {
@@ -25,12 +53,21 @@ export async function GET(request) {
     return fail(origin, "google");
   }
 
-  const code = searchParams.get("code");
-  if (!code) {
-    return NextResponse.redirect(new URL("/login?error=missing_code", origin));
+  // Validate the OAuth `state` against the httpOnly cookie set by
+  // /api/auth/google/start before doing any token exchange.
+  const state = searchParams.get("state") || "";
+  const expectedState = readCookie(request, OAUTH_STATE_COOKIE) || "";
+  if (!state || !expectedState || !safeEqual(state, expectedState)) {
+    return fail(origin, "state");
   }
 
-  // Dynamically derive redirectUri from the incoming request origin (.com vs .store)
+  const code = searchParams.get("code");
+  if (!code) {
+    return clearStateCookie(
+      NextResponse.redirect(new URL("/login?error=missing_code", origin))
+    );
+  }
+
   const redirectUri = `${origin}/api/auth/google/callback`;
 
   const client = new OAuth2Client(
@@ -63,9 +100,15 @@ export async function GET(request) {
     return fail(origin, "verify_token");
   }
 
-  const email = profile?.email;
+  const email =
+    typeof profile?.email === "string" ? profile.email.trim() : "";
   if (!email) {
     return fail(origin, "verify_token");
+  }
+  const emailVerified =
+    profile?.email_verified === true || profile?.email_verified === "true";
+  if (!emailVerified) {
+    return fail(origin, "email_unverified");
   }
 
   let payloadCms;
@@ -76,32 +119,41 @@ export async function GET(request) {
     return fail(origin, "payload_init");
   }
 
-  const tempPassword = generateRandomPassword();
-
+  let customer;
   try {
-    const existing = await payloadCms.find({
-      collection: "customers",
-      where: { email: { equals: email } },
-      limit: 1,
-      depth: 0,
-    });
-
-    if (existing.docs.length > 0) {
-      // Existing customer - reset their password to our known temp value so we can log in
-      await payloadCms.update({
+    for (const candidate of Array.from(new Set([email, email.toLowerCase()]))) {
+      const existing = await payloadCms.find({
         collection: "customers",
-        id: existing.docs[0].id,
-        data: { password: tempPassword },
+        where: { email: { equals: candidate } },
+        limit: 1,
+        depth: 0,
+        overrideAccess: true,
       });
-    } else {
-      // New customer - create with our known temp password
-      await payloadCms.create({
+      if (existing.docs.length > 0) {
+        customer = existing.docs[0];
+        break;
+      }
+    }
+
+    if (!customer) {
+      // New customer only: a random unusable password is stored. Existing
+      // customers are never updated here, so their password is never reset.
+      const tempPassword = randomBytes(32).toString("hex");
+      const name = typeof profile.name === "string" ? profile.name : undefined;
+      const firstName =
+        typeof profile.given_name === "string" ? profile.given_name : undefined;
+      const lastName =
+        typeof profile.family_name === "string" ? profile.family_name : undefined;
+      customer = await payloadCms.create({
         collection: "customers",
         data: {
           email,
           password: tempPassword,
-          ...(profile.name ? { name: profile.name } : {}),
+          ...(name ? { name } : {}),
+          ...(firstName ? { firstName } : {}),
+          ...(lastName ? { lastName } : {}),
         },
+        overrideAccess: true,
       });
     }
   } catch (error) {
@@ -109,25 +161,16 @@ export async function GET(request) {
     return fail(origin, "customer_lookup");
   }
 
-  let loginResult;
+  let session;
   try {
-    loginResult = await payloadCms.login({
-      collection: "customers",
-      data: { email, password: tempPassword },
-    });
+    session = await mintCustomerSession(payloadCms, customer);
   } catch (error) {
-    console.error("Google OAuth: customer login failed:", error);
+    console.error("Google OAuth: customer session failed:", error);
     return fail(origin, "login");
   }
 
   const response = NextResponse.redirect(new URL("/", origin));
-  if (loginResult?.token) {
-    response.cookies.set("payload-token", loginResult.token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-    });
-  }
+  clearStateCookie(response);
+  setCustomerCookie(response, session.token);
   return response;
 }

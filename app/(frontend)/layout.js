@@ -8,7 +8,7 @@ import PayPalProvider from "@/components/PayPalProvider";
 
 export const metadata = {
   metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.store"
+    process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.com"
   ),
   title: "PickMyProducts",
   description: "A curated dropshipping storefront connecting you to trending products from trusted suppliers worldwide.",

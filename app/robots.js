@@ -1,5 +1,5 @@
 const BASE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.store";
+  process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.com";
 
 export default function robots() {
   return {

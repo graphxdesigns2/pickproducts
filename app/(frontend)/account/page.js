@@ -77,7 +77,7 @@ export default function AccountOverviewPage() {
         }),
       };
 
-      const res = await fetch(`/api/customers/${customer.id}`, {
+      const res = await fetch('/api/account/profile', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',

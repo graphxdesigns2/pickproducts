@@ -2,8 +2,10 @@
 
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
+import CartDrawer from '@/components/CartDrawer';
+import CheckoutModal from '@/components/CheckoutModal';
 import Link from 'next/link';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCustomer } from '@/context/CustomerContext';
 
@@ -14,7 +16,7 @@ const NAV_STRUCTURE = [
     subItems: [
       { label: 'Personal Information', href: '/account#personal-info' },
       { label: 'Phone Number', href: '/account#phone' },
-      { label: 'Email Address', href: '/account#email-preferences' },
+      { label: 'Email Address', href: '/account#email-address' },
       { label: 'Shipping Address', href: '/account#shipping-address' },
     ],
   },
@@ -39,6 +41,19 @@ export default function AccountLayout({ children }) {
   const { customer, loading, logout, refreshCustomer } = useCustomer();
   const pathname = usePathname();
   const router = useRouter();
+  const [search, setSearch] = useState('');
+  const [cartOpen, setCartOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  function openCheckout() {
+    setCartOpen(false);
+    setCheckoutOpen(true);
+  }
+
+  function closeAll() {
+    setCartOpen(false);
+    setCheckoutOpen(false);
+  }
 
   // Redirect to login if unauthenticated
   useEffect(() => {
@@ -60,21 +75,34 @@ export default function AccountLayout({ children }) {
     router.push('/');
   }
 
+  const headerProps = {
+    search,
+    onSearchChange: setSearch,
+    onOpenCart: () => setCartOpen(true),
+    onScrollToId: () => {},
+  };
+
   if (loading || !customer) {
     return (
       <>
-        <Header />
+        <Header {...headerProps} />
         <div className="account-container">
           <p style={{ padding: '40px', color: '#9aa3b5' }}>Loading...</p>
         </div>
         <Footer />
+        <CartDrawer
+          isOpen={cartOpen}
+          onClose={() => setCartOpen(false)}
+          onCheckout={openCheckout}
+        />
+        <CheckoutModal isOpen={checkoutOpen} onClose={closeAll} />
       </>
     );
   }
 
   return (
     <>
-      <Header />
+      <Header {...headerProps} />
       <div className="account-container">
         <aside className="account-sidebar">
           <div className="user-badge">
@@ -131,6 +159,12 @@ export default function AccountLayout({ children }) {
         </main>
       </div>
       <Footer />
+      <CartDrawer
+        isOpen={cartOpen}
+        onClose={() => setCartOpen(false)}
+        onCheckout={openCheckout}
+      />
+      <CheckoutModal isOpen={checkoutOpen} onClose={closeAll} />
     </>
   );
 }

@@ -189,6 +189,7 @@ export type PayerDetails = {
     state?: string;
     postalCode?: string;
     countryCode?: string;
+    phone?: string;
   };
 };
 
@@ -338,6 +339,7 @@ export async function markOrderPaid(
     state: stored.state || captured.state,
     postalCode: stored.postalCode || captured.postalCode,
     countryCode: stored.countryCode || captured.countryCode,
+    phone: stored.phone || captured.phone,
   };
   const hasAddress = Boolean(shippingAddress.line1 || shippingAddress.city);
 
@@ -379,6 +381,10 @@ export function readPaypalCapture(captureData: any): {
   // With shipping_preference GET_FROM_FILE PayPal returns the delivery address
   // on the purchase unit. The payer object only carries a country.
   const shipping = unit?.shipping || {};
+  const phone =
+    payer?.phone?.phone_number?.national_number ||
+    shipping?.phone_number?.national_number ||
+    undefined;
   const address = shipping.address || payer.address;
   const payerName =
     shipping.name?.full_name ||
@@ -401,6 +407,7 @@ export function readPaypalCapture(captureData: any): {
             state: address.admin_area_1,
             postalCode: address.postal_code,
             countryCode: address.country_code,
+            phone,
           }
         : undefined,
     },

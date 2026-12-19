@@ -185,6 +185,7 @@ function mapGoogleAddress(address) {
     state: address.administrativeArea,
     postalCode: address.postalCode,
     countryCode: address.countryCode,
+    phone: address.phoneNumber || address.phone || undefined,
   };
 
   return mapped.line1 && mapped.city ? mapped : undefined;

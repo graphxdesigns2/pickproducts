@@ -9,6 +9,7 @@ import {
   recordPaymentError,
   resolveCart,
 } from "@/lib/orders";
+import { getCustomerFromRequest } from "@/lib/customerSession";
 
 const PROVIDERS = new Set(["paypal", "googlepay", "applepay"]);
 
@@ -40,6 +41,7 @@ function readShippingAddress(input) {
     state: clean(input.state, 100),
     postalCode: clean(input.postalCode, 20),
     countryCode: clean(input.countryCode, 2)?.toUpperCase(),
+    phone: clean(input.phone, 40),
   };
 
   // A street line and a city are the minimum for a usable delivery address.
@@ -60,14 +62,15 @@ export async function POST(request) {
     // quantities are validated here rather than trusted from the browser.
     const cart = await resolveCart(payloadCms, body.cartItems || body.items);
 
-    // Link the order to the signed-in customer when there is one.
+    // Link the order to the signed-in customer when there is one. Customer
+    // sessions live in their own cookie, separate from the admin session.
     let customerId = null;
     let customerEmail = null;
     try {
-      const auth = await payloadCms.auth({ headers: request.headers });
-      if (auth?.user?.collection === "customers") {
-        customerId = auth.user.id;
-        customerEmail = auth.user.email;
+      const customer = await getCustomerFromRequest(payloadCms, request);
+      if (customer) {
+        customerId = customer.id;
+        customerEmail = customer.email;
       }
     } catch {
       // Guest checkout: no session, nothing to link.

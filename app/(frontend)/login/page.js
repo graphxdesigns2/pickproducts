@@ -19,6 +19,15 @@ function oauthErrorMessageFromLocation() {
   }
 
   if (code === "oauth_failed") {
+    if (step === "state") {
+      return "Your Google sign-in session expired or was invalid. Please try again.";
+    }
+    if (step === "email_unverified") {
+      return "Your Google account email isn't verified. Verify it with Google or log in with your email and password.";
+    }
+    if (step === "config") {
+      return "Google sign-in is not configured right now. Please log in with your email and password.";
+    }
     return (
       `Google sign-in failed${step ? ` at "${step}"` : ""}. ` +
       "Please try again, or log in with your email and password."
@@ -51,15 +60,8 @@ export default function LoginPage() {
 
   function handleGoogleSignIn() {
     if (typeof window === "undefined") return;
-
-    const params = new URLSearchParams({
-      client_id: process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "",
-      redirect_uri: `${window.location.origin}/api/auth/google/callback`,
-      response_type: "code",
-      scope: "openid email profile",
-      prompt: "select_account",
-    });
-    window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    // The server route creates the state cookie and redirects to Google.
+    window.location.href = "/api/auth/google/start";
   }
 
   async function handleSubmit(e) {

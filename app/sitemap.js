@@ -2,7 +2,7 @@ import { getPayload } from "payload";
 import config from "@payload-config";
 
 const BASE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.store";
+  process.env.NEXT_PUBLIC_SITE_URL || "https://www.pickmyproducts.com";
 
 // The catalogue lives in Postgres, so build the sitemap at request time rather
 // than trying to reach the database during `next build`.

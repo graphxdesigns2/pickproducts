@@ -33,26 +33,20 @@ const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
     setSaving(true);
     try {
-      // Verify the current password is correct before allowing the change
-      const verifyRes = await fetch('/api/customers/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ email: customer.email, password: currentPassword }),
-      });
-      if (!verifyRes.ok) {
-        setError('Current password is incorrect.');
-        setSaving(false);
-        return;
-      }
-
-      const updateRes = await fetch(`/api/customers/${customer.id}`, {
+      // The server verifies the current password and updates it in one step,
+      // without creating or replacing the session cookie.
+      const updateRes = await fetch('/api/account/profile', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ password: newPassword }),
+        body: JSON.stringify({ currentPassword, newPassword }),
       });
-      if (!updateRes.ok) throw new Error('Failed to update password');
+      const data = await updateRes.json().catch(() => ({}));
+      if (!updateRes.ok) {
+        setError(data.error || "Couldn't update password. Please try again.");
+        setSaving(false);
+        return;
+      }
 
       setMessage('Password updated.');
       setCurrentPassword('');
