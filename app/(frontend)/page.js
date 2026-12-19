@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useCart } from "@/context/CartContext";
-import { useToast } from "@/context/ToastContext";
 
 import Header from "@/components/Header";
 import Hero from "@/components/Hero";
@@ -42,8 +41,7 @@ function scrollToId(id) {
 }
 
 export default function Home() {
-  const { cart, addToCart } = useCart();
-  const { showToast } = useToast();
+  const { cart } = useCart();
 
   const [products, setProducts] = useState([]);
   const [productSource, setProductSource] = useState("trending");
@@ -122,24 +120,9 @@ export default function Home() {
   }, [search, activeCategory, products, productSource]);
 
   function quickAdd(id) {
-    const p = getProductById(id);
-    if (!p) return;
-
-    const imageUrl =
-      p.image?.url ||
-      p.images?.[0]?.image?.url ||
-      p.images?.[0]?.url ||
-      p.featuredImage?.url ||
-      (typeof p.image === "string" ? p.image : null);
-
-    const productToCart = {
-      ...p,
-      name: p.name || p.title,
-      image: imageUrl,
-    };
-
-    addToCart(productToCart, p.sizes?.[0]?.size ?? null, 1);
-    showToast(`Added ${p.name || p.title} to cart`);
+    // Open the product modal so the customer can pick the exact variant
+    // instead of blindly adding the first stored size.
+    setProductModalId(id);
   }
 
   function openCart() {

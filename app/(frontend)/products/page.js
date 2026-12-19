@@ -1,7 +1,5 @@
 "use client";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { useCart } from "@/context/CartContext";
-import { useToast } from "@/context/ToastContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
@@ -29,8 +27,6 @@ export default function ProductsPage() {
 }
 
 function ProductsPageContent() {
-  const { addToCart } = useCart();
-  const { showToast } = useToast();
   const { currency, rates } = useCurrency();
   const exchangeRate = rates?.[currency] || 1;
   const [products, setProducts] = useState([]);
@@ -194,10 +190,9 @@ function ProductsPageContent() {
   }
 
   function quickAdd(id) {
-    const p = getProductById(id);
-    if (!p) return;
-    addToCart(p, p.sizes?.[0]?.size ?? null, 1);
-    showToast(`Added ${p.name} to cart`);
+    // Open the product modal so the customer picks the exact variant instead
+    // of blindly adding the first stored size.
+    setProductModalId(id);
   }
 
   function openCart() {

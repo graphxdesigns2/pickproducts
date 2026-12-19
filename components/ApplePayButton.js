@@ -59,7 +59,9 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
         merchantCapabilities: config.merchantCapabilities,
         supportedNetworks: config.supportedNetworks,
         requiredBillingContactFields: ["name", "email", "postalAddress"],
-        requiredShippingContactFields: [],
+        // Apple Pay collects the delivery contact so the pending order has a
+        // shippable address and phone even if the buyer never reaches capture.
+        requiredShippingContactFields: ["name", "email", "postalAddress", "phone"],
         total: {
           label: "Store Checkout",
           amount: String(total),
@@ -85,14 +87,40 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
         }
       };
 
+      // Shipping is a flat rate already included in `total`. Answering this
+      // event keeps the Apple Pay sheet from waiting when the buyer edits their
+      // shipping contact.
+      session.onshippingcontactselected = () => {
+        try {
+          session.completeShippingContactSelection({
+            newShippingMethods: [],
+            newTotal: paymentRequest.total,
+            newLineItems: [],
+          });
+        } catch (err) {
+          console.error("Apple Pay shipping contact update failed:", err);
+        }
+      };
+
       session.onpaymentauthorized = async (event) => {
         try {
-          const orderId = await createOrder();
+          const shippingContact = event.payment.shippingContact || {};
+          const billingContact = event.payment.billingContact || {};
+          const shippingAddress = mapAppleContact(shippingContact);
+          const email =
+            shippingContact.emailAddress ||
+            shippingContact.email ||
+            billingContact.emailAddress ||
+            billingContact.email ||
+            undefined;
+
+          const orderId = await createOrder({ shippingAddress, email });
 
           const confirmResponse = await applepay.confirmOrder({
             orderId,
             token: event.payment.token,
             billingContact: event.payment.billingContact,
+            shippingContact: event.payment.shippingContact,
           });
 
           if (confirmResponse.status === "APPROVED") {
@@ -121,10 +149,10 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
     }
   }
 
-  if (status === "ineligible" || !isEligible) {
+  if (status === "loading") {
     return (
       <div className="notice" style={{ marginTop: "16px" }}>
-        Apple Pay isn&apos;t available on this browser or device right now — try PayPal or Google Pay instead.
+        Checking Apple Pay availability…
       </div>
     );
   }
@@ -133,6 +161,14 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
     return (
       <div className="notice" style={{ marginTop: "16px" }}>
         Apple Pay couldn&apos;t load. Try PayPal or Google Pay instead.
+      </div>
+    );
+  }
+
+  if (status === "ineligible" || !isEligible) {
+    return (
+      <div className="notice" style={{ marginTop: "16px" }}>
+        Apple Pay isn&apos;t available on this browser or device right now — try PayPal or Google Pay instead.
       </div>
     );
   }
@@ -159,6 +195,33 @@ export default function ApplePayButton({ total, createOrder, captureOrder, onErr
        Pay
     </button>
   );
+}
+
+/** Apple Pay's contact shape -> the shape /api/paypal/create-order accepts. */
+function mapAppleContact(contact) {
+  if (!contact || typeof contact !== "object") return undefined;
+
+  const lines = Array.isArray(contact.addressLines)
+    ? contact.addressLines.filter(Boolean)
+    : [];
+  const name = [contact.givenName, contact.familyName]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  const mapped = {
+    name: name || undefined,
+    line1: lines[0],
+    line2: lines.slice(1).join(", ") || undefined,
+    city: contact.locality,
+    state: contact.administrativeArea,
+    postalCode: contact.postalCode,
+    countryCode: contact.countryCode
+      ? String(contact.countryCode).toUpperCase()
+      : undefined,
+    phone: contact.phoneNumber || contact.phone || undefined,
+  };
+
+  return Object.values(mapped).some(Boolean) ? mapped : undefined;
 }
 
 function waitFor(condition, timeoutMs = 5000, intervalMs = 100) {

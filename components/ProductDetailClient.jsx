@@ -95,7 +95,7 @@ export default function ProductDetailClient({ product }) {
 
               {product.sizes.length > 0 ? (
                 <div>
-                  <div className="field-label">Size</div>
+                  <div className="field-label">Option</div>
                   <div className="size-opts">
                     {product.sizes.map((s) => (
                       <button

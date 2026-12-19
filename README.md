@@ -157,6 +157,15 @@ attempt is stored in the **Orders** collection.
    an order that is already paid is reported from the database instead of being
    captured twice.
 
+A phone number is required at checkout for every payment method (PayPal, Google
+Pay and Apple Pay). `CheckoutModal` validates it before enabling the payment
+buttons; `create-order` rejects a missing/invalid number with HTTP 400 and
+stores the number on the pending order (even when no address has been provided
+yet), so a PayPal capture that omits the phone cannot lose it. Google Pay's
+address sheet and Apple Pay's shipping contact also contribute name, address and
+email to the pending order. CJ then falls back to the linked customer account's
+phone only if the order has none.
+
 Cart input is validated server-side: whole quantities between 1 and 99 per
 line, at most 50 lines, duplicate product/size pairs merged, and unknown or
 zero-priced products rejected with a 4xx instead of a 500.
@@ -299,12 +308,18 @@ the order (`fulfillment.status = "failed"`, `fulfillment.error`,
 
 Variant selection for real orders is strict: the CJ variant is matched from the
 line's `size`, the product SKU, or an explicit `vid` passed to the retry route.
-If a multi-variant CJ product has no unique match, the order is marked failed
-instead of guessing; products with a single variant are allowed. Missing
-shipping name, street, city, state, postal code, country code, phone or email
-also fails with a clear error (phone/email/name can fall back to the linked
-customer account; phone is collected at checkout for Google Pay and read from
-PayPal when available).
+`lib/cjVariants.ts` resolves CJ's full variant list for each product (including
+colour + size and colour-only products) live from CJ, caches it in Payload's
+key/value store for 7 days, and updates the product's `sizes` field. The product
+page and quick-add modal show those full option labels (for example
+`Black-XXL`), and fulfillment matches the chosen label exactly before falling
+back to legacy simple sizes such as `M`/`XXL`. Public variant options are also
+available at `GET /api/products/<id>/variants`. If a multi-variant CJ product
+still has no unique match, the order is marked failed instead of guessing;
+products with a single variant are allowed. Missing shipping name, street, city,
+state, postal code, country code, phone or email also fails with a clear error
+(phone/email/name can fall back to the linked customer account; the phone number
+is required at checkout for every provider).
 
 When CJ creates the order, `fulfillment.status` becomes `submitted` and
 `fulfillment.cjOrderId` stores the supplier order id. If saving that id locally
@@ -443,8 +458,13 @@ What still has to happen on the accounts:
   the domain registered in the Google Pay & Wallet Console. Until then Google's
   `isReadyToPay` returns false and the button shows "not available".
 - **Apple**: the domain must be verified through PayPal for merchant
-  validation. Apple Pay only runs in Safari on Apple hardware; Chrome and
-  Windows will always show "not available", which is expected.
+  validation. The PayPal association file is hosted from
+  `public/.well-known/apple-developer-merchantid-domain-association`, so it is
+  served at
+  `https://www.pickmyproducts.com/.well-known/apple-developer-merchantid-domain-association`;
+  keep that path static when changing redirects. Apple Pay only runs in Safari
+  on Apple hardware; Chrome and Windows will always show "not available", which
+  is expected.
 
 `GooglePayButton` reads `NEXT_PUBLIC_PAYPAL_ENV`: `live` selects Google's
 `PRODUCTION` environment, anything else stays in `TEST` to match the PayPal
@@ -454,3 +474,10 @@ trim the list to the markets you actually ship to. The address is sent to
 `/api/paypal/create-order` and stored on the pending order before PayPal is
 called, so an abandoned or failed capture still leaves something to fulfil
 from.
+
+`ApplePayButton` requests the shipping name, email, postal address and phone in
+Apple Pay's sheet, maps the shipping contact to the same address shape and sends
+it with the email to `create-order`; the native `shippingContact` and
+`billingContact` are also passed to `paypal.confirmOrder`. The checkout form's
+validated phone number is used as a fallback if the wallet does not provide
+one.

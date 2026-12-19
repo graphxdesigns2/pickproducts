@@ -10,6 +10,7 @@ import {
   resolveCart,
 } from "@/lib/orders";
 import { getCustomerFromRequest } from "@/lib/customerSession";
+import { cleanPhone, isValidPhone } from "@/lib/phone";
 
 const PROVIDERS = new Set(["paypal", "googlepay", "applepay"]);
 
@@ -41,11 +42,13 @@ function readShippingAddress(input) {
     state: clean(input.state, 100),
     postalCode: clean(input.postalCode, 20),
     countryCode: clean(input.countryCode, 2)?.toUpperCase(),
-    phone: clean(input.phone, 40),
+    phone: cleanPhone(input.phone) || undefined,
   };
 
-  // A street line and a city are the minimum for a usable delivery address.
-  return address.line1 && address.city ? address : undefined;
+  // Keep a full delivery address, or a partial one that at least carries the
+  // phone number collected in our checkout form.
+  const hasStreetAddress = Boolean(address.line1 && address.city);
+  return hasStreetAddress || address.phone ? address : undefined;
 }
 
 export async function POST(request) {
@@ -76,6 +79,22 @@ export async function POST(request) {
       // Guest checkout: no session, nothing to link.
     }
 
+    // CJ rejects real fulfillment when a phone number is missing, and PayPal
+    // does not reliably return one. The checkout form now collects it up front
+    // and it is stored on the pending order so capture cannot lose it.
+    const shippingAddress = readShippingAddress(body?.shippingAddress);
+    const phoneCandidates = [
+      cleanPhone(body?.phone),
+      cleanPhone(shippingAddress?.phone),
+    ].filter(Boolean);
+    const phone = phoneCandidates.find(isValidPhone) || phoneCandidates[0] || "";
+    if (!isValidPhone(phone)) {
+      return NextResponse.json(
+        { error: "A valid phone number is required for delivery." },
+        { status: 400 }
+      );
+    }
+
     // The order is written before PayPal is called so a failed or abandoned
     // checkout still leaves a record of what the customer tried to buy.
     order = await createPendingOrder(payloadCms, {
@@ -83,7 +102,7 @@ export async function POST(request) {
       provider: readProvider(body),
       customerId,
       email: customerEmail || clean(body?.email, 254),
-      shippingAddress: readShippingAddress(body?.shippingAddress),
+      shippingAddress: { ...(shippingAddress || {}), phone },
     });
 
     const accessToken = await getAccessToken();

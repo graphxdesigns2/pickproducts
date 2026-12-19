@@ -8,6 +8,7 @@ import { PAYMENT_METHODS } from "@/components/PaymentIcons";
 import { PayPalButtons, FUNDING } from "@paypal/react-paypal-js";
 import GooglePayButton from "@/components/GooglePayButton";
 import ApplePayButton from "@/components/ApplePayButton";
+import { cleanPhone, isValidPhone } from "@/lib/phone";
 
 const PAYPAL_STYLE = { layout: "vertical", shape: "rect", label: "checkout" };
 
@@ -18,12 +19,17 @@ export default function CheckoutModal({ isOpen, onClose }) {
   const { cart, clearCart } = useCart();
   const { showToast } = useToast();
   const [selectedPayment, setSelectedPayment] = useState("paypal");
+  const [phone, setPhone] = useState("");
+  const [phoneTouched, setPhoneTouched] = useState(false);
 
   if (!isOpen) return null;
 
   const { total } = getCartTotals(cart || []);
   const itemCount = (cart || []).reduce((s, c) => s + (c.qty || c.quantity || 1), 0);
   const activeMethod = PAYMENT_METHODS.find((m) => m.id === selectedPayment);
+  const cleanPhoneValue = cleanPhone(phone);
+  const phoneValid = isValidPhone(cleanPhoneValue);
+  const showPhoneError = (phoneTouched || phone.length > 0) && !phoneValid;
 
   function placeOrder(order) {
     onClose();
@@ -44,6 +50,15 @@ export default function CheckoutModal({ isOpen, onClose }) {
    */
   async function createOrder(options = {}) {
     try {
+      if (!isValidPhone(cleanPhoneValue)) {
+        throw new Error("Enter a valid phone number before paying.");
+      }
+
+      const shippingAddress = {
+        ...(options?.shippingAddress || {}),
+        phone: options?.shippingAddress?.phone || cleanPhoneValue,
+      };
+
       const res = await fetch("/api/paypal/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -54,7 +69,8 @@ export default function CheckoutModal({ isOpen, onClose }) {
             qty: c.qty || c.quantity || 1,
             size: c.size || undefined,
           })),
-          shippingAddress: options?.shippingAddress || undefined,
+          phone: cleanPhoneValue,
+          shippingAddress,
           email: options?.email || undefined,
         }),
       });
@@ -144,6 +160,50 @@ export default function CheckoutModal({ isOpen, onClose }) {
             ))}
           </div>
 
+          <div style={{ marginTop: "16px" }}>
+            <label className="field-label" htmlFor="checkout-phone">
+              Phone number (required for delivery)
+            </label>
+            <input
+              id="checkout-phone"
+              className="checkout-phone"
+              type="tel"
+              name="phone"
+              autoComplete="tel"
+              inputMode="tel"
+              placeholder="+1 555 123 4567"
+              maxLength={40}
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              onBlur={() => setPhoneTouched(true)}
+              aria-invalid={showPhoneError}
+              aria-describedby="checkout-phone-hint"
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                marginTop: "6px",
+                padding: "10px 12px",
+                border: `1px solid ${showPhoneError ? "#d9534f" : "var(--border, #d8d8d8)"}`,
+                borderRadius: "6px",
+                fontSize: "15px",
+                background: "var(--bg, #fff)",
+                color: "inherit",
+              }}
+            />
+            <div
+              id="checkout-phone-hint"
+              style={{
+                marginTop: "5px",
+                fontSize: "12px",
+                color: showPhoneError ? "#c9302c" : "var(--text-soft, #666)",
+              }}
+            >
+              {showPhoneError
+                ? "Enter a valid phone number (7–15 digits)."
+                : "Used by the courier for delivery updates."}
+            </div>
+          </div>
+
           <div className="notice" style={{ marginTop: "12px", marginBottom: "16px" }}>
             Payment details and shipping address will be safely provided directly through{" "}
             {activeMethod?.label || "your express provider"}.
@@ -151,6 +211,10 @@ export default function CheckoutModal({ isOpen, onClose }) {
 
           {itemCount === 0 ? (
             <div className="notice">Your cart is empty.</div>
+          ) : !phoneValid ? (
+            <div className="notice">
+              Enter a valid phone number above to continue to payment.
+            </div>
           ) : selectedPayment === "gpay" ? (
             <GooglePayButton
               total={total}

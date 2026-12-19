@@ -5,6 +5,7 @@ import config from "@payload-config";
 import ProductDetailClient from "@/components/ProductDetailClient";
 import Footer from "@/components/Footer";
 import { getSiteUrl } from "@/lib/siteUrl";
+import { resolveProductVariantOptions } from "@/lib/cjVariants";
 
 // Product data changes whenever the catalogue sync runs, and the local Payload
 // API is not a Next.js fetch, so render this page on demand instead of trying
@@ -47,8 +48,16 @@ const getProduct = cache(async (id) => {
       collection: "products",
       id,
       depth: 1,
+      overrideAccess: true,
     });
-    return doc ? toPublicProduct(doc) : null;
+    if (!doc) return null;
+
+    const product = toPublicProduct(doc);
+    const options = await resolveProductVariantOptions(payload, doc);
+    if (options.length > 0) {
+      product.sizes = options;
+    }
+    return product;
   } catch (error) {
     if (
       error &&

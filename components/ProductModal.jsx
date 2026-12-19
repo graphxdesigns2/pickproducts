@@ -1,30 +1,68 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useCart } from "@/context/CartContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { useToast } from "@/context/ToastContext";
 import { hasRealDiscount } from "@/lib/pricing";
 
+function storedSizes(product) {
+  if (!Array.isArray(product?.sizes)) return [];
+  return product.sizes
+    .map((entry) => ({ size: entry?.size }))
+    .filter((entry) => typeof entry.size === "string" && entry.size.trim());
+}
+
 export default function ProductModal({ product, isOpen, onClose }) {
   const { addToCart } = useCart();
   const { formatDisplayPrice } = useCurrency();
   const { showToast } = useToast();
   // The parent gives this component a key per product, so opening another
-  // product remounts it with a fresh size/quantity instead of syncing in an
-  // effect.
-  const [size, setSize] = useState(
-    () => (product?.sizes && product.sizes.length > 0 ? product.sizes[0].size : null)
-  );
+  // product remounts it with fresh options/quantity instead of syncing state.
+  const [sizes, setSizes] = useState(() => storedSizes(product));
+  const [size, setSize] = useState(() => storedSizes(product)[0]?.size ?? null);
+  const [optionsLoading, setOptionsLoading] = useState(Boolean(product?.id));
   const [qty, setQty] = useState(1);
+
+  useEffect(() => {
+    const productId = product?.id;
+    if (!productId) return;
+
+    let cancelled = false;
+    fetch(`/api/products/${productId}/variants`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.options)) return;
+        const next = data.options
+          .map((entry) => ({ size: entry?.size }))
+          .filter((entry) => typeof entry.size === "string" && entry.size.trim());
+        if (next.length > 0) {
+          setSizes(next);
+          setSize((current) =>
+            next.some((entry) => entry.size === current) ? current : next[0].size
+          );
+        }
+      })
+      .catch((err) => console.error("Failed to load product options:", err))
+      .finally(() => {
+        if (!cancelled) setOptionsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [product?.id]);
 
   if (!product) return null;
   const p = product;
 
   // Resolve the image source: Payload upload -> CJ CDN direct URL -> fallback icon
   const imageUrl = p.image?.url || p.cjImage;
+  const needsOption = sizes.length > 0 && !size;
+  const addDisabled = optionsLoading || needsOption;
 
   function handleAdd() {
+    if (addDisabled) return;
     addToCart(p, size, qty);
     onClose();
     showToast(`Added ${qty} × ${p.name} to cart`);
@@ -68,13 +106,14 @@ export default function ProductModal({ product, isOpen, onClose }) {
           >
             View full details →
           </Link>
-          {p.sizes && p.sizes.length > 0 && (
+          {sizes.length > 0 && (
             <div>
-              <div className="field-label">Size</div>
+              <div className="field-label">Option</div>
               <div className="size-opts">
-                {p.sizes.map((s) => (
+                {sizes.map((s) => (
                   <button
                     key={s.id || s.size}
+                    type="button"
                     className={`size-opt${s.size === size ? " selected" : ""}`}
                     onClick={() => setSize(s.size)}
                   >
@@ -95,8 +134,15 @@ export default function ProductModal({ product, isOpen, onClose }) {
               <span className="stock-note">✓ In stock</span>
             </div>
           </div>
-          <button className="modal-add" onClick={handleAdd}>
-            Add {qty} to Cart — {formatDisplayPrice(currentPrice * qty)}
+          <button
+            className="modal-add"
+            onClick={handleAdd}
+            disabled={addDisabled}
+            style={addDisabled ? { opacity: 0.6, cursor: "wait" } : undefined}
+          >
+            {optionsLoading
+              ? "Loading options…"
+              : `Add ${qty} to Cart — ${formatDisplayPrice(currentPrice * qty)}`}
           </button>
         </div>
       </div>

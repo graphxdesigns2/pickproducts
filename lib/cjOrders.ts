@@ -1,5 +1,6 @@
 import type { Payload } from "payload";
 import { fetchCjProductDetail, type CjProductDetail } from "./cjDetails";
+import { buildVariantLabels } from "./cjVariants";
 import { getCjAccessToken } from "./cjSync";
 
 const CJ_BASE = "https://developers.cjdropshipping.com/api2.0/v1";
@@ -152,13 +153,50 @@ function pickCjVariant(
     return { error: `CJ product ${pid} has no variants to choose from.` };
   }
 
-  const size = cleanText(options.size, 100).toLowerCase();
+  const selection = cleanText(options.size, 200).toLowerCase();
   const productSku = cleanText(options.productSku, 100).toLowerCase();
+  const labels = buildVariantLabels(variants);
 
   let selected: (typeof variants)[number] | undefined;
   let selectedBy: PickedVariant["selectedBy"] = "first-variant";
 
-  if (productSku) {
+  if (selection) {
+    // The storefront lists each CJ variant by its full option label (for
+    // example "Black-XXL" or a colour-only name). Match that exact label first
+    // so multi-option products resolve to the right variant.
+    const optionMatches = variants.filter(
+      (_variant, index) => labels[index].toLowerCase() === selection
+    );
+    if (optionMatches.length === 1) {
+      selected = optionMatches[0];
+      selectedBy = "size";
+    }
+  }
+
+  if (!selected && selection) {
+    // Older carts/orders stored just a simple size such as "M" or "XXL".
+    const sizeMatches = variants.filter((variant) =>
+      variantMatchesSize(variant, selection)
+    );
+    if (sizeMatches.length === 1 || (!options.strict && sizeMatches.length > 1)) {
+      selected = sizeMatches[0];
+      selectedBy = "size";
+    } else if (options.strict && sizeMatches.length > 1) {
+      return {
+        error: `Size "${options.size}" matches ${sizeMatches.length} variants on CJ product ${pid} (${sizeMatches
+          .map(variantLabel)
+          .join(", ")}); refusing to guess for a real order.`,
+      };
+    } else if (!selected && options.strict && variants.length > 1) {
+      return {
+        error: `Selected option "${options.size}" does not match any CJ variant on product ${pid}; ${variants.length} variants are available (${labels
+          .slice(0, 8)
+          .join(", ")}). Refusing to guess for a real order.`,
+      };
+    }
+  }
+
+  if (!selected && productSku) {
     const skuMatches = variants.filter(
       (variant) =>
         cleanText(variant.variantSku, 100).toLowerCase() === productSku
@@ -173,30 +211,13 @@ function pickCjVariant(
     }
   }
 
-  if (!selected && size) {
-    const sizeMatches = variants.filter((variant) =>
-      variantMatchesSize(variant, size)
-    );
-    if (sizeMatches.length === 1 || (!options.strict && sizeMatches.length > 1)) {
-      selected = sizeMatches[0];
-      selectedBy = "size";
-    } else if (options.strict && sizeMatches.length > 1) {
-      return {
-        error: `Size "${options.size}" matches ${sizeMatches.length} variants on CJ product ${pid} (${sizeMatches
-          .map(variantLabel)
-          .join(", ")}); refusing to guess for a real order.`,
-      };
-    }
-  }
-
   if (!selected) {
     if (options.strict && variants.length > 1) {
       return {
         error: `No CJ variant matched ${
-          options.size ? `size "${options.size}"` : "any selected option"
-        } for CJ product ${pid}; ${variants.length} variants are available (${variants
+          options.size ? `option "${options.size}"` : "any selected option"
+        } for CJ product ${pid}; ${variants.length} variants are available (${labels
           .slice(0, 8)
-          .map(variantLabel)
           .join(", ")}). Refusing to guess for a real order.`,
       };
     }

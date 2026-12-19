@@ -341,7 +341,12 @@ export async function markOrderPaid(
     countryCode: stored.countryCode || captured.countryCode,
     phone: stored.phone || captured.phone,
   };
-  const hasAddress = Boolean(shippingAddress.line1 || shippingAddress.city);
+  const hasAddress = Boolean(
+    shippingAddress.line1 ||
+      shippingAddress.city ||
+      shippingAddress.phone ||
+      shippingAddress.name
+  );
 
   return payload.update({
     collection: "orders" as any,
