@@ -325,6 +325,21 @@ Once tracking is available, record `fulfillment.status`, `trackingNumber` and
 `trackingUrl` in the admin; the customer's order page shows the tracking link
 once it is set.
 
+Admin-only full PayPal refund for a paid order (same browser session as
+`/admin`, or admin cookie):
+
+- `GET /api/ops/refund-order?orderNumber=PMP-...` — preview the order and
+  capture details without refunding
+- `GET /api/ops/refund-order?orderNumber=PMP-...&confirm=1` — refund the full
+  PayPal capture and mark the order `refunded`
+- `POST /api/ops/refund-order` with `{ "orderNumber": "PMP-..." }` — same as
+  confirm; add `"dryRun": true` for a preview
+
+Refunds are idempotent and refuse test orders, unpaid orders, orders already
+sent to CJ (`submitted`/`shipped`/`delivered`) and partially refunded captures.
+A refunded order is skipped by CJ auto-fulfillment and the fulfillment retry
+list.
+
 ### Storefront auth and Google sign-in
 
 - `/api/customers/login`, `/api/customers/logout` and `/api/customers/me`
