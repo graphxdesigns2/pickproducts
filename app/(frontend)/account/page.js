@@ -2,6 +2,10 @@
 
 import { useState } from 'react';
 import { useCustomer } from '@/context/CustomerContext';
+import {
+  parseCustomerAddress,
+  serializeCustomerAddress,
+} from '@/lib/customerAddress';
 
 export default function AccountOverviewPage() {
   const { customer, refreshCustomer } = useCustomer();
@@ -29,16 +33,17 @@ export default function AccountOverviewPage() {
   const [loadedCustomer, setLoadedCustomer] = useState(null);
   if (customer && customer !== loadedCustomer) {
     setLoadedCustomer(customer);
+    const address = parseCustomerAddress(customer.address);
     setFormData({
       firstName: customer.firstName || customer.first_name || '',
       lastName: customer.lastName || customer.last_name || '',
       phone: customer.phone || '',
       email: customer.email || '',
-      street: customer.address?.street || customer.address?.line1 || '',
-      city: customer.address?.city || '',
-      state: customer.address?.state || customer.address?.province || '',
-      postalCode: customer.address?.postalCode || customer.address?.postal_code || '',
-      country: customer.address?.country || 'Canada',
+      street: address.street,
+      city: address.city,
+      state: address.state,
+      postalCode: address.postalCode,
+      country: address.country || 'Canada',
     });
   }
 
@@ -60,13 +65,16 @@ export default function AccountOverviewPage() {
         firstName: formData.firstName,
         lastName: formData.lastName,
         phone: formData.phone,
-        address: {
+        // The collection's `address` field is a text column; sending an object
+        // made Payload store its JSON string, which the old reader could not
+        // parse back. Serialize explicitly so the round-trip is predictable.
+        address: serializeCustomerAddress({
           street: formData.street,
           city: formData.city,
           state: formData.state,
           postalCode: formData.postalCode,
           country: formData.country,
-        },
+        }),
       };
 
       const res = await fetch(`/api/customers/${customer.id}`, {
@@ -99,7 +107,7 @@ export default function AccountOverviewPage() {
             <h2>Personal Information</h2>
             <p>Update your personal details below.</p>
           </div>
-          <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+          <div className="form-row">
             <div className="form-group">
               <label htmlFor="firstName">First Name</label>
               <input
@@ -177,7 +185,7 @@ export default function AccountOverviewPage() {
               onChange={handleChange}
             />
           </div>
-          <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1rem' }}>
+          <div className="form-row" style={{ marginBottom: '1rem' }}>
             <div className="form-group">
               <label htmlFor="city">City</label>
               <input
@@ -199,7 +207,7 @@ export default function AccountOverviewPage() {
               />
             </div>
           </div>
-          <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+          <div className="form-row">
             <div className="form-group">
               <label htmlFor="postalCode">Postal Code</label>
               <input
