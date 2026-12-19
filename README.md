@@ -280,11 +280,15 @@ and the exact sandbox request for debugging.
 
 This test covers the storefront order record, account order list, confirmation
 email and CJ sandbox order creation. It deliberately skips PayPal. To exercise
-the PayPal button/capture path itself without real money, deploy a preview
-environment with PayPal **sandbox** credentials (`PAYPAL_ENV=sandbox`,
+the PayPal button/capture path itself without real money, deploy an environment
+with PayPal **sandbox** credentials (`PAYPAL_ENV=sandbox`,
 `NEXT_PUBLIC_PAYPAL_ENV=sandbox`, sandbox client id/secret) and use a PayPal
 sandbox buyer account; the live site is configured with `PAYPAL_ENV=live` and
-a live capture charges real money.
+a live capture charges real money. As a safety guard, whenever `PAYPAL_ENV` is
+not `live`, CJ fulfillment still enforces the strict variant/address/phone
+checks but submits with `isSandbox: 1` and `payType: 3` (create only), so a
+sandbox payment can never create a real chargeable CJ order; the refund route
+also allows a sandbox `submitted` order to be refunded.
 
 ### Fulfilment
 

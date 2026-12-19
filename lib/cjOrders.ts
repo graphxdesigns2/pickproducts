@@ -282,6 +282,12 @@ export type CjFulfillmentOptions = CjSandboxOrderOptions & {
 
 type SubmitCjOrderOptions = CjFulfillmentOptions & {
   mode: "sandbox" | "real";
+  /**
+   * Enforce the same strict variant/address checks as a real order even when
+   * submitting to CJ's sandbox (`isSandbox: 1`). Real orders are always strict;
+   * legacy sandbox test orders stay relaxed unless this is set.
+   */
+  strict?: boolean;
 };
 
 async function fetchCjOrderDetail(
@@ -398,6 +404,10 @@ async function submitCjOrder(
   options: SubmitCjOrderOptions
 ): Promise<CjOrderResult> {
   const isSandbox = options.mode === "sandbox";
+  const strict = options.strict ?? !isSandbox;
+  // Placeholder shipping details are only for the legacy relaxed test-order
+  // path. Sandbox checkouts with a real buyer payload validate like live orders.
+  const useSandboxDefaults = isSandbox && !strict;
   const apiKey = process.env.CJ_API_KEY?.trim();
   if (!apiKey) {
     return {
@@ -488,7 +498,7 @@ async function submitCjOrder(
         size: item.size ? String(item.size) : undefined,
         explicitVid: items.length === 1 ? options.vid : undefined,
         productSku,
-        strict: !isSandbox,
+        strict,
       });
 
       if (!pick.variant) {
@@ -518,7 +528,7 @@ async function submitCjOrder(
     }
 
     const address = order.shippingAddress || {};
-    const linkedCustomer = isSandbox
+    const linkedCustomer = useSandboxDefaults
       ? null
       : await loadLinkedCustomer(payload, order);
 
@@ -534,7 +544,7 @@ async function submitCjOrder(
     };
     let shippingEmail: string;
 
-    if (isSandbox) {
+    if (useSandboxDefaults) {
       const countryCode =
         normalizeCountryCode(address.countryCode) ||
         DEFAULT_CJ_SANDBOX_SHIPPING.countryCode;
@@ -682,19 +692,20 @@ async function submitCjOrder(
         id: order.id,
         overrideAccess: true,
         data: {
-          fulfillment: isSandbox
-            ? {
-                ...(order.fulfillment || {}),
-                status: "submitted",
-                cjOrderId: orderId,
-              }
-            : {
-                ...(order.fulfillment || {}),
-                status: "submitted",
-                cjOrderId: orderId,
-                error: null,
-                lastAttemptAt: new Date().toISOString(),
-              },
+          fulfillment:
+            isSandbox && !strict
+              ? {
+                  ...(order.fulfillment || {}),
+                  status: "submitted",
+                  cjOrderId: orderId,
+                }
+              : {
+                  ...(order.fulfillment || {}),
+                  status: "submitted",
+                  cjOrderId: orderId,
+                  error: null,
+                  lastAttemptAt: new Date().toISOString(),
+                },
         } as any,
       });
     } catch (error: any) {
@@ -797,9 +808,14 @@ export async function fulfillPaidOrderWithCj(
     };
   }
 
+  // Sandbox PayPal checkouts must never create a real, chargeable CJ order.
+  // Keep the same strict variant/address validation, but force CJ's sandbox
+  // flag and payType 3 (create only) whenever PayPal is not in live mode.
+  const paypalSandbox = process.env.PAYPAL_ENV !== "live";
   const result = await submitCjOrder(payload, order, {
     ...options,
-    mode: "real",
+    mode: paypalSandbox ? "sandbox" : "real",
+    strict: true,
   });
 
   if (!result.success) {

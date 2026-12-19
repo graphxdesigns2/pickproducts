@@ -247,7 +247,14 @@ async function handle(request: Request) {
     );
   }
 
-  if (["submitted", "shipped", "delivered"].includes(fulfillmentStatus)) {
+  // Sandbox PayPal checkouts submit only to CJ's sandbox (no real shipment can
+  // exist), so a sandbox `submitted` order is safe to refund. In live mode any
+  // submitted order still needs to be cancelled in CJ first.
+  const sandboxCheckout = process.env.PAYPAL_ENV !== "live";
+  if (
+    ["submitted", "shipped", "delivered"].includes(fulfillmentStatus) &&
+    !(sandboxCheckout && fulfillmentStatus === "submitted")
+  ) {
     return json(
       {
         success: false,
