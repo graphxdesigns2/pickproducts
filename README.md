@@ -19,7 +19,8 @@ Required: `PAYLOAD_SECRET`, `DATABASE_URL`. Without them Payload cannot start.
 Also used: `BLOB_PUBLIC_READ_WRITE_TOKEN`, `CJ_API_KEY`, `CRON_SECRET`,
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID`,
 `PAYPAL_ENV`, `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`,
-`NEXT_PUBLIC_PAYPAL_ENV`, `NEXT_PUBLIC_PAYPAL_CLIENT_ID`.
+`NEXT_PUBLIC_PAYPAL_ENV`, `NEXT_PUBLIC_PAYPAL_CLIENT_ID`,
+`RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `NEXT_PUBLIC_SITE_URL`.
 
 `.env.local` is git-ignored. Never commit real secrets.
 
@@ -148,6 +149,51 @@ zero-priced products rejected with a 4xx instead of a 500.
 Customers see their own paid orders at `/account/orders`; the Orders collection
 only returns the signed-in customer's records. Guest orders (no session at
 checkout) are visible to admins only.
+
+### Order confirmation email
+
+When an order becomes `paid`, the capture route sends the customer a branded
+receipt (items, quantities, unit price, line totals, subtotal/shipping/tax/total,
+shipping address, order number and date). The template lives in
+`lib/orderEmail.ts` and is plain HTML/text with inline styles, so it renders in
+Gmail, Outlook, Apple Mail and mobile clients. It sends through Resend's REST
+API with `fetch`; no extra npm package is required.
+
+It is sent only on the transition to paid and uses a Resend `Idempotency-Key`
+per order number, so double clicks, retries and the
+`ORDER_ALREADY_CAPTURED` recovery path cannot send duplicates. A mail failure
+is logged and never turns a successful capture into an error.
+
+To turn it on:
+
+1. Create a Resend account and add the domain `pickmyproducts.com` under
+   **Domains**.
+2. Add the DNS records Resend shows (SPF/DKIM, and optionally DMARC) at your DNS
+   host, then wait until the domain shows **Verified**.
+3. In Vercel → Project → Settings → Environment Variables add:
+   - `RESEND_API_KEY` — a `re_…` key from Resend → API Keys
+   - `EMAIL_FROM` — e.g. `PickMyProducts <orders@pickmyproducts.com>` (the
+     address must be on the verified domain)
+   - `EMAIL_REPLY_TO` — optional, defaults to `support@pickmyproducts.com`
+   - `NEXT_PUBLIC_SITE_URL` — optional, defaults to
+     `https://www.pickmyproducts.com`
+4. Redeploy so the new variables are picked up.
+
+Without `RESEND_API_KEY` checkout still works; the server logs
+`RESEND_API_KEY is not configured; skipped confirmation` and sends nothing.
+
+Admins can preview or resend an existing order's email from the same browser
+session as `/admin`:
+
+- `GET /api/ops/order-email?orderNumber=PMP-...` — show recipient/subject and
+  whether Resend is configured
+- `GET /api/ops/order-email?orderNumber=PMP-...&preview=1` — view the HTML
+  template in the browser
+- `GET /api/ops/order-email?orderNumber=PMP-...&send=1` — send (or resend) it
+- `GET /api/ops/order-email?orderNumber=PMP-...&send=1&to=you@example.com` —
+  send a test copy to another inbox without touching the order
+
+`?id=<order id>` works as an alternative to `?orderNumber=`.
 
 ### Fulfilment
 

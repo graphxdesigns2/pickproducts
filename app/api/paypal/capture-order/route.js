@@ -8,6 +8,24 @@ import {
   readPaypalCapture,
   recordPaymentError,
 } from "@/lib/orders";
+import { sendOrderConfirmationEmail } from "@/lib/orderEmail";
+
+/**
+ * Email the receipt after the payment is recorded. Best-effort only: the
+ * customer has already been charged, so a mail failure must never turn the
+ * capture into an error response.
+ */
+async function sendConfirmationEmail(order) {
+  if (!order) return;
+  try {
+    await sendOrderConfirmationEmail(order);
+  } catch (error) {
+    console.error(
+      `Order confirmation email failed for ${order.orderNumber || order.id}:`,
+      error
+    );
+  }
+}
 
 function success(order, captureData) {
   return NextResponse.json({
@@ -95,8 +113,13 @@ export async function POST(request) {
             customId: capture.customId,
           }));
 
+          let justPaid = false;
           if (order && order.status !== "paid") {
-            await markOrderPaid(payloadCms, order, capture);
+            order = await markOrderPaid(payloadCms, order, capture);
+            justPaid = true;
+          }
+          if (justPaid) {
+            await sendConfirmationEmail(order);
           }
 
           return success(order, existingData);
@@ -155,8 +178,13 @@ export async function POST(request) {
       );
     }
 
+    let justPaid = false;
     if (order.status !== "paid") {
-      await markOrderPaid(payloadCms, order, capture);
+      order = await markOrderPaid(payloadCms, order, capture);
+      justPaid = true;
+    }
+    if (justPaid) {
+      await sendConfirmationEmail(order);
     }
 
     return success(order, captureData);
